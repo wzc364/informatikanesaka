@@ -153,7 +153,16 @@ export default function Login({ setCurrentPage, setIsAdmin, setCurrentStudent, s
       }
 
       const sessionToken = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-      const studentObj = { id: studentId, ...studentData, sessionToken };
+      let cachedAvatar = '';
+      try {
+        cachedAvatar = localStorage.getItem(`studentAvatar_${studentId}`) || '';
+      } catch {}
+      const studentObj = {
+        id: studentId,
+        ...studentData,
+        ...(studentData?.avatarUrl ? {} : cachedAvatar ? { avatarUrl: cachedAvatar } : {}),
+        sessionToken,
+      };
       
       try {
         sessionStorage.removeItem('lastHandledForceDashboard');

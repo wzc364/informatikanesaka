@@ -80,7 +80,9 @@ import {
   Download,
   UserCheck,
   Target,
-  FlaskConical
+  FlaskConical,
+  Camera,
+  Loader2
 } from 'lucide-react';
 
 import ReactMarkdown from 'react-markdown';
@@ -395,7 +397,19 @@ export default function App() {
   const [isMobileProfileExpanded, setIsMobileProfileExpanded] = useState(false);
   const [currentStudent, setCurrentStudent] = useState<any>(() => {
     const saved = sessionStorage.getItem('currentStudent');
-    return saved ? JSON.parse(saved) : null;
+    if (!saved) return null;
+    try {
+      const parsed = JSON.parse(saved);
+      if (parsed?.id && !parsed.avatarUrl) {
+        try {
+          const cachedAvatar = localStorage.getItem(`studentAvatar_${parsed.id}`);
+          if (cachedAvatar) return { ...parsed, avatarUrl: cachedAvatar };
+        } catch {}
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
   });
   const [username, setUsername] = useState('');
 
@@ -491,6 +505,9 @@ export default function App() {
     profilePicturesList: DEFAULT_PROFILE_PICTURES,
   });
   const [isProfilePicModalOpen, setIsProfilePicModalOpen] = useState(false);
+  const [isSavingAvatar, setIsSavingAvatar] = useState(false);
+  const [avatarModalNotice, setAvatarModalNotice] = useState<string | null>(null);
+  const [avatarToastMessage, setAvatarToastMessage] = useState<string | null>(null);
   const [isAnnouncementsExpanded, setIsAnnouncementsExpanded] = useState(false);
   const [jadwalSettingsDraft, setJadwalSettingsDraft] = useState<JadwalScheduleSettings>(
     DEFAULT_JADWAL_SCHEDULE_SETTINGS
@@ -2821,49 +2838,146 @@ export default function App() {
       }
     };
 
-    const handleSelectStudentAvatar = async (url: string) => {
-      if (!currentStudent?.id) return;
-      const useMysql = studentsDbStatus.configured && studentsDbStatus.connected;
+    const studentLocalAvatarFallback = (() => {
+      if (!currentStudent?.id) return '';
       try {
+        return localStorage.getItem(`studentAvatar_${currentStudent.id}`) || '';
+      } catch {
+        return '';
+      }
+    })();
+    const effectiveStudentAvatar = currentStudent?.avatarUrl || studentLocalAvatarFallback || '';
+
+    const showAvatarToast = (msg: string) => {
+      setAvatarToastMessage(msg);
+      window.setTimeout(() => {
+        setAvatarToastMessage((prev) => (prev === msg ? null : prev));
+      }, 3500);
+    };
+
+    const handleOpenProfilePicModal = () => {
+      setAvatarModalNotice(null);
+      setIsProfilePicModalOpen(true);
+    };
+
+    const handleSelectStudentAvatar = async (url: string) => {
+      if (!currentStudent?.id || isSavingAvatar) return;
+      setIsSavingAvatar(true);
+      setAvatarModalNotice(null);
+      const useMysql = studentsDbStatus.configured && studentsDbStatus.connected;
+
+      const commitLocalAvatarState = (savedToRemote: boolean) => {
+        try {
+          localStorage.setItem(`studentAvatar_${currentStudent.id}`, url);
+        } catch {}
+        const updated = { ...currentStudent, avatarUrl: url };
+        setCurrentStudent(updated);
+        try {
+          sessionStorage.setItem('currentStudent', JSON.stringify(updated));
+        } catch {}
+        setIsProfilePicModalOpen(false);
+        showAvatarToast(
+          savedToRemote
+            ? 'Gambar profil berhasil diperbarui!'
+            : 'Gambar profil berhasil diperbarui di perangkat ini.'
+        );
+      };
+
+      try {
+        let mysqlSucceeded = false;
         if (useMysql) {
-          const authToken = sessionStorage.getItem('studentAuthToken') || soalAdminToken || '';
-          const resp = await fetch('/api/students/avatar', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-            },
-            body: JSON.stringify({
-              studentId: currentStudent.id,
-              avatarUrl: url,
-            }),
-          });
+          const sendAvatarRequest = async (token: string) => {
+            return fetch('/api/students/avatar', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+              },
+              body: JSON.stringify({
+                studentId: currentStudent.id,
+                studentNis: currentStudent.nis || '',
+                tahunPelajaran: currentStudent.tahunPelajaran || activeTahunPelajaran,
+                avatarUrl: url,
+              }),
+            });
+          };
+
+          let authToken = '';
+          try {
+            authToken = sessionStorage.getItem('studentAuthToken') || soalAdminToken || '';
+          } catch {}
+
+          let resp = await sendAvatarRequest(authToken);
+          if (resp.status === 401 && currentStudent?.nis) {
+            try {
+              const refreshResp = await fetch('/api/students/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  nis: currentStudent.nis,
+                  password: currentStudent.nis,
+                  tahunPelajaran: currentStudent.tahunPelajaran || activeTahunPelajaran,
+                }),
+              });
+              const refreshJson = await refreshResp.json().catch(() => ({}));
+              if (refreshResp.ok && refreshJson?.studentToken) {
+                authToken = String(refreshJson.studentToken);
+                try {
+                  sessionStorage.setItem('studentAuthToken', authToken);
+                } catch {}
+                resp = await sendAvatarRequest(authToken);
+              }
+            } catch {}
+          }
+
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok) {
             throw new Error(data?.error || `Gagal menyimpan gambar profil ke MySQL (HTTP ${resp.status}).`);
           }
+          mysqlSucceeded = true;
           setMysqlStudents((prev) =>
             prev.map((s) => (s.id === currentStudent.id ? { ...s, avatarUrl: url } : s))
           );
-        } else {
-          await updateDoc(doc(db, 'students', currentStudent.id), { avatarUrl: url });
+          commitLocalAvatarState(true);
         }
-        const updated = { ...currentStudent, avatarUrl: url };
-        setCurrentStudent(updated);
-        sessionStorage.setItem('currentStudent', JSON.stringify(updated));
-        setIsProfilePicModalOpen(false);
-        alert("Gambar profil berhasil diperbarui!");
+
+        if (!mysqlSucceeded) {
+          let firestoreSaved = false;
+          try {
+            await setDoc(
+              doc(db, 'students', currentStudent.id),
+              {
+                id: currentStudent.id,
+                nis: currentStudent.nis || '',
+                nama: currentStudent.nama || '',
+                kelas: currentStudent.kelas || '',
+                jenisKelamin: currentStudent.jenisKelamin || 'L',
+                tahunPelajaran: currentStudent.tahunPelajaran || activeTahunPelajaran,
+                avatarUrl: url,
+              },
+              { merge: true }
+            );
+            firestoreSaved = true;
+          } catch {
+            // Firestore may be unavailable or empty in hybrid Vercel setups; keep local state functional
+          }
+          commitLocalAvatarState(firestoreSaved);
+        }
       } catch (err: any) {
-        if (useMysql) {
-          alert(err?.message || 'Gagal memperbarui gambar profil siswa.');
-        } else {
-          handleFirestoreError(err, OperationType.UPDATE, `students/${currentStudent.id}`);
-        }
+        setAvatarModalNotice(err?.message || 'Gagal memperbarui gambar profil siswa.');
+      } finally {
+        setIsSavingAvatar(false);
       }
     };
 
     return (
       <div className={cn("flex h-screen text-slate-900 dark:text-slate-100 flex-col overflow-hidden font-sans transition-colors duration-300", currentBgPreset.className)}>
+        {avatarToastMessage && (
+          <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[95] px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold shadow-lg flex items-center gap-2 pointer-events-none">
+            <CheckCircle size={15} />
+            <span>{avatarToastMessage}</span>
+          </div>
+        )}
         {/* Clean 3-Zone Top Bar */}
         <header className="w-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-4 md:px-8 h-16 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 md:gap-8 z-20 shrink-0 transition-colors">
           {/* Zone 1: Single-line Brand Title + Active Term */}
@@ -2884,16 +2998,37 @@ export default function App() {
             </span>
           </div>
 
-          {/* Zone 3: Student Account, Theme Toggle & Logout */}
+          {/* Zone 3: Student Account, Quick Avatar Picker, Theme Toggle & Logout */}
           <div className="flex items-center gap-2.5 shrink-0">
-            <div className="hidden sm:flex items-center gap-2 text-right mr-0.5">
-              <span className="text-xs font-bold text-slate-800 dark:text-slate-200 max-w-[160px] truncate">
-                {currentStudent?.nama}
-              </span>
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                · {currentStudent?.kelas}
-              </span>
-            </div>
+            <button
+              type="button"
+              onClick={handleOpenProfilePicModal}
+              title="Pilih atau ganti foto profil"
+              aria-label="Pilih atau ganti foto profil"
+              className="flex items-center gap-2 p-1 pr-2 rounded-xl bg-slate-100/80 dark:bg-slate-800/80 hover:bg-slate-200/90 dark:hover:bg-slate-700/90 border border-slate-200/90 dark:border-slate-700 transition-colors cursor-pointer shrink-0"
+            >
+              <div className={cn(
+                "w-7 h-7 rounded-lg flex items-center justify-center font-extrabold text-[11px] text-white overflow-hidden shrink-0",
+                effectiveStudentAvatar
+                  ? "bg-slate-200 dark:bg-slate-700"
+                  : (currentStudent?.jenisKelamin === 'P' ? "bg-rose-600" : "bg-brand")
+              )}>
+                {effectiveStudentAvatar ? (
+                  <img src={resolveStudentAvatarUrl(effectiveStudentAvatar)} alt="Avatar Siswa" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                ) : (
+                  studentInitials
+                )}
+              </div>
+              <div className="hidden sm:flex items-center gap-1.5 text-left">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 max-w-[140px] truncate">
+                  {currentStudent?.nama}
+                </span>
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  · {currentStudent?.kelas}
+                </span>
+              </div>
+              <Camera size={13} className="text-slate-500 dark:text-slate-300 sm:hidden" />
+            </button>
             <button
               type="button"
               onClick={toggleDarkMode}
@@ -2904,6 +3039,7 @@ export default function App() {
               {isDarkMode ? <Sun size={15} /> : <Moon size={15} />}
             </button>
             <button
+              type="button"
               onClick={handleStudentLogout}
               className="px-3.5 py-2 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/70 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors border border-rose-200 dark:border-rose-800/80 whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -3032,29 +3168,43 @@ export default function App() {
               studentTab === 'profil' ? "col-span-12" : "hidden md:block md:col-span-4 xl:col-span-3"
             )}>
             <div className="flex items-start gap-4">
-              <div 
-                onClick={() => setIsProfilePicModalOpen(true)}
+              <button
+                type="button"
+                onClick={handleOpenProfilePicModal}
                 title="Klik untuk mengganti gambar profil"
+                aria-label="Klik untuk mengganti gambar profil"
                 className={cn(
-                  "w-14 h-14 rounded-2xl flex items-center justify-center font-extrabold text-lg text-white shrink-0 shadow-xs cursor-pointer overflow-hidden relative group transition-transform hover:scale-105",
-                  currentStudent?.avatarUrl
+                  "w-16 h-16 rounded-2xl flex items-center justify-center font-extrabold text-lg text-white shrink-0 shadow-xs cursor-pointer overflow-visible relative group transition-transform hover:scale-105 active:scale-95 focus:outline-hidden focus:ring-2 focus:ring-brand/50",
+                  effectiveStudentAvatar
                     ? "bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
                     : (currentStudent?.jenisKelamin === 'P' ? "bg-rose-600" : "bg-brand")
                 )}
               >
-                {currentStudent?.avatarUrl ? (
-                  <img src={resolveStudentAvatarUrl(currentStudent.avatarUrl)} alt="Avatar" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                ) : (
-                  studentInitials
-                )}
-                <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity text-white">
-                  <Edit2 size={16} />
-                </div>
-              </div>
+                <span className="w-full h-full rounded-2xl overflow-hidden flex items-center justify-center">
+                  {effectiveStudentAvatar ? (
+                    <img src={resolveStudentAvatarUrl(effectiveStudentAvatar)} alt="Avatar" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                  ) : (
+                    studentInitials
+                  )}
+                </span>
+                <span className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-brand text-white border-2 border-white dark:border-slate-900 shadow-sm flex items-center justify-center">
+                  <Camera size={12} />
+                </span>
+              </button>
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-0.5">
-                  Selamat datang kembali
-                </p>
+                <div className="flex items-center justify-between gap-2 mb-0.5">
+                  <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Selamat datang kembali
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleOpenProfilePicModal}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-brand dark:text-blue-400 hover:underline cursor-pointer shrink-0"
+                  >
+                    <Edit2 size={11} />
+                    <span>Ganti Foto</span>
+                  </button>
+                </div>
                 <h1
                   className={cn(
                     "font-extrabold text-slate-900 dark:text-slate-100 tracking-tight break-words whitespace-normal leading-snug",
@@ -4037,46 +4187,90 @@ export default function App() {
           )}
             </div>
           </div>
+        </main>
 
-          {/* Profile Picture Selection Modal */}
-          {isProfilePicModalOpen && (
-            <div className="fixed inset-0 bg-black/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-              <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-6">
-                <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
-                  <div>
-                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">Pilih Gambar Profil Anda</h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Pilih salah satu gambar profil keren yang diaktifkan oleh admin.</p>
-                  </div>
-                  <button
-                    onClick={() => setIsProfilePicModalOpen(false)}
-                    className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    <X size={20} />
-                  </button>
+        {/* Profile Picture Selection Modal (outside main overflow container for reliable mobile & desktop clicks) */}
+        {isProfilePicModalOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="profile-pic-modal-title"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !isSavingAvatar) {
+                setIsProfilePicModalOpen(false);
+              }
+            }}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[90] flex items-center justify-center p-4"
+          >
+            <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-2xl w-full max-h-[85vh] overflow-y-auto p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-5">
+              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+                <div>
+                  <h3 id="profile-pic-modal-title" className="text-lg font-extrabold text-slate-900 dark:text-white">
+                    Pilih Gambar Profil Anda
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Pilih salah satu gambar profil keren untuk akun Anda.
+                  </p>
                 </div>
+                <button
+                  type="button"
+                  disabled={isSavingAvatar}
+                  onClick={() => setIsProfilePicModalOpen(false)}
+                  aria-label="Tutup pilihan gambar profil"
+                  className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <X size={20} />
+                </button>
+              </div>
 
-                <div className="space-y-6">
-                  {['Informatika Kombat', 'Game Berkebun', 'Game Pergi ke Sekolah', 'Informatika', 'Kustom'].map(themeName => {
-                    const list = (settingsConfig.profilePicturesList || DEFAULT_PROFILE_PICTURES).filter(p => p.isActive && p.theme === themeName);
+              {avatarModalNotice && (
+                <div className="px-4 py-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                  <AlertTriangle size={15} className="shrink-0" />
+                  <span>{avatarModalNotice}</span>
+                </div>
+              )}
+
+              <div className="space-y-6">
+                {(() => {
+                  const configuredPics =
+                    Array.isArray(settingsConfig.profilePicturesList) && settingsConfig.profilePicturesList.length > 0
+                      ? settingsConfig.profilePicturesList
+                      : DEFAULT_PROFILE_PICTURES;
+                  const activePics = configuredPics.filter((p) => p.isActive !== false);
+                  const displayPics = activePics.length > 0 ? activePics : DEFAULT_PROFILE_PICTURES;
+                  const knownThemes = ['Informatika Kombat', 'Game Berkebun', 'Game Pergi ke Sekolah', 'Informatika', 'Kustom'];
+                  const extraThemes = Array.from(new Set(displayPics.map((p) => p.theme || 'Kustom'))).filter(
+                    (t) => !knownThemes.includes(t)
+                  );
+                  const orderedThemes = [...knownThemes, ...extraThemes];
+
+                  return orderedThemes.map((themeName) => {
+                    const list = displayPics.filter((p) => (p.theme || 'Kustom') === themeName);
                     if (list.length === 0) return null;
                     return (
                       <div key={themeName} className="space-y-3">
                         <h4 className="text-xs font-extrabold text-brand dark:text-blue-400 uppercase tracking-wider">{themeName}</h4>
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                          {list.map(pic => {
-                            const isSelected = resolveStudentAvatarUrl(currentStudent?.avatarUrl) === pic.url;
+                          {list.map((pic) => {
+                            const isSelected = resolveStudentAvatarUrl(effectiveStudentAvatar) === resolveStudentAvatarUrl(pic.url);
                             return (
                               <button
                                 key={pic.id}
                                 type="button"
+                                disabled={isSavingAvatar}
                                 onClick={() => handleSelectStudentAvatar(pic.url)}
                                 className={cn(
-                                  "flex flex-col items-center gap-2 p-3 rounded-2xl border transition-all cursor-pointer group text-center",
+                                  "relative flex flex-col items-center gap-2 p-3 rounded-2xl border transition-all cursor-pointer group text-center active:scale-95 disabled:opacity-60 disabled:cursor-wait",
                                   isSelected
                                     ? "bg-brand/10 border-brand ring-2 ring-brand/30 shadow-sm"
                                     : "bg-slate-50 dark:bg-slate-800/60 border-slate-200/80 dark:border-slate-700 hover:border-brand/60"
                                 )}
                               >
+                                {isSelected && (
+                                  <span className="absolute top-2 right-2 w-5 h-5 rounded-full bg-brand text-white flex items-center justify-center shadow-xs">
+                                    {isSavingAvatar ? <Loader2 size={11} className="animate-spin" /> : <Check size={12} />}
+                                  </span>
+                                )}
                                 <div className="w-16 h-16 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
                                   <img src={pic.url} alt={pic.name} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                                 </div>
@@ -4087,12 +4281,12 @@ export default function App() {
                         </div>
                       </div>
                     );
-                  })}
-                </div>
+                  });
+                })()}
               </div>
             </div>
-          )}
-        </main>
+          </div>
+        )}
         {forceFullscreenOverlay}
       </div>
     );

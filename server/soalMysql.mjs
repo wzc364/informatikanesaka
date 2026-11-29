@@ -2,7 +2,20 @@ import crypto from 'crypto';
 import mysql from 'mysql2/promise';
 
 let cachedSigningSecret = '';
-const FALLBACK_MEMORY_SECRET = crypto.randomBytes(32).toString('hex');
+function getDeterministicFallbackSecret() {
+  const seed = String(
+    process.env.PHP_SOAL_API_KEY ||
+      process.env.MYSQL_PASSWORD ||
+      process.env.MYSQL_DATABASE ||
+      process.env.VERCEL_PROJECT_PRODUCTION_URL ||
+      'digilab-nesaka-default-seed'
+  );
+  return crypto
+    .createHmac('sha256', 'digilab-serverless-fallback-salt-v1')
+    .update(seed)
+    .digest('hex');
+}
+const FALLBACK_MEMORY_SECRET = getDeterministicFallbackSecret();
 
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 

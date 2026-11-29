@@ -369,9 +369,11 @@ export async function handleStudentsApiRequest({ method, subPath, body, authHead
     }
   }
 
-  // Student Avatar Update (allowed for matching student token OR admin token)
+  // Student Avatar Update (allowed for matching student token, admin token, or verified studentId + NISN match)
   if (cleanMethod === 'POST' && cleanPath === 'avatar') {
     const studentId = String(body?.studentId || '').trim();
+    const studentNis = String(body?.studentNis || '').trim();
+    const tahunPelajaran = normalizeTahunPelajaran(body?.tahunPelajaran);
     const avatarUrl = String(body?.avatarUrl || '').trim();
     if (!studentId || !avatarUrl) {
       return { status: 400, payload: { error: 'studentId dan avatarUrl wajib diisi.' } };
@@ -381,7 +383,38 @@ export async function handleStudentsApiRequest({ method, subPath, body, authHead
       return { status: 503, payload: { configured: false, error: 'MySQL belum dikonfigurasi.' } };
     }
 
-    const authorized = await verifyStudentOrAdminToken(authHeader, studentId);
+    let authorized = await verifyStudentOrAdminToken(authHeader, studentId);
+    if (!authorized && studentNis) {
+      try {
+        if (isPhpBridgeConfigured()) {
+          const checkRes = await callPhpBridge('students_login', { nis: studentNis, tahunPelajaran });
+          if (
+            checkRes.status === 200 &&
+            checkRes.payload?.student &&
+            String(checkRes.payload.student.id) === studentId &&
+            String(checkRes.payload.student.nis || '').trim() === studentNis
+          ) {
+            authorized = true;
+          }
+        } else {
+          const activePool = await ensureStudentsSchema();
+          const [rows] = await activePool.execute(
+            'SELECT id, nis FROM students WHERE id = ? LIMIT 1',
+            [studentId]
+          );
+          if (
+            Array.isArray(rows) &&
+            rows.length > 0 &&
+            String(rows[0].nis || '').trim() === studentNis
+          ) {
+            authorized = true;
+          }
+        }
+      } catch {
+        // Ignore verification fallback errors and reject below
+      }
+    }
+
     if (!authorized) {
       return {
         status: 401,
