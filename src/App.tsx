@@ -1383,6 +1383,30 @@ export default function App() {
     isCorrect: null,
   });
 
+  const getTopicWaitTimerSeconds = (courseId: string, topicId: string): number => {
+    const config = materialConfigs[courseId];
+    const raw = config?.useGlobalTimers
+      ? (config?.defaultTopicTimer ?? 120)
+      : (config?.topicTimers?.[topicId] ?? 0);
+    return raw > 0 ? raw : 0;
+  };
+
+  const getQuizAvailableAtSeconds = (courseId: string, topicId: string): number => {
+    const config = materialConfigs[courseId];
+    const raw = config?.useGlobalTimers
+      ? (config?.defaultQuizAvailableAt ?? 60)
+      : (config?.quizAvailableAt?.[topicId] ?? 0);
+    return raw > 0 ? raw : 0;
+  };
+
+  const getQuizTimerSeconds = (courseId: string, topicId: string): number | null => {
+    const config = materialConfigs[courseId];
+    const raw = config?.useGlobalTimers
+      ? (config?.defaultQuizTimer ?? 60)
+      : (config?.quizTimers?.[topicId] ?? 0);
+    return raw > 0 ? raw : null;
+  };
+
   useEffect(() => {
     if (currentPage === 'course') {
       setCurrentScore(100);
@@ -1401,55 +1425,71 @@ export default function App() {
   }, [activeCourseId, currentPage, activeCourse]);
 
   useEffect(() => {
-    // Reset timer when topic changes
-    const config = materialConfigs[activeCourse.id];
-    // Use global timer if enabled, otherwise use per-topic timer
-    const timerValue = config?.useGlobalTimers ? (config?.defaultTopicTimer || 70) : (config?.topicTimers?.[activeTopicId] || 0);
-    
+    // Ensure switching topics always clears any previous quiz progress/timer
+    setQuizState({ currentQuestionIndex: 0, selectedOption: null, isCorrect: null });
+    setViewMode('material');
+    setQuizTimeRemaining(null);
+  }, [activeTopicId]);
+
+  useEffect(() => {
+    // Reset wait timer when topic changes or course starts
+    const timerValue = getTopicWaitTimerSeconds(activeCourse.id, activeTopicId);
+
     // Only apply timer if user hasn't passed the topic yet and is on the course page
     if (currentPage === 'course' && timerValue > 0 && !passedQuizzes[activeTopicId] && !isAdmin) {
       setTopicTimeRemaining(timerValue);
     } else {
       setTopicTimeRemaining(null);
     }
-  }, [activeTopicId, activeCourse.id, materialConfigs, passedQuizzes, isAdmin, currentPage]);
+  }, [activeTopicId, activeCourse.id, isAdmin, currentPage, Boolean(passedQuizzes[activeTopicId])]);
+
+  const isTopicTimerRunning =
+    currentPage === 'course' &&
+    viewMode === 'material' &&
+    !isAdmin &&
+    topicTimeRemaining !== null &&
+    topicTimeRemaining > 0;
 
   useEffect(() => {
-    let interval: any;
-    if (topicTimeRemaining !== null && topicTimeRemaining > 0 && currentPage === 'course') {
-      interval = setInterval(() => {
-        setTopicTimeRemaining(prev => (prev !== null ? prev - 1 : null));
-      }, 1000);
-    } else if (topicTimeRemaining === 0 && currentPage === 'course' && viewMode === 'material') {
-      // Wait time finished - auto-advance to quiz
-      setViewMode('quiz');
-    }
+    if (!isTopicTimerRunning) return;
+    const interval = setInterval(() => {
+      setTopicTimeRemaining(prev => (prev !== null && prev > 0 ? prev - 1 : prev));
+    }, 1000);
     return () => clearInterval(interval);
-  }, [topicTimeRemaining, isAdmin, activeTopicId, courseCompleted, currentPage]);
+  }, [isTopicTimerRunning]);
+
+  const isQuizTimerRunning =
+    currentPage === 'course' &&
+    viewMode === 'quiz' &&
+    !isAdmin &&
+    !courseCompleted &&
+    quizState.selectedOption === null &&
+    quizTimeRemaining !== null &&
+    quizTimeRemaining > 0;
 
   useEffect(() => {
-    let interval: any;
-    if (viewMode === 'quiz' && quizTimeRemaining !== null && quizTimeRemaining > 0 && !isAdmin && !courseCompleted && quizState.selectedOption === null) {
-      interval = setInterval(() => {
-        setQuizTimeRemaining(prev => (prev !== null ? prev - 1 : null));
-      }, 1000);
-    } else if (viewMode === 'quiz' && quizTimeRemaining === 0 && !isAdmin && !courseCompleted && quizState.selectedOption === null) {
-      // Quiz timer ran out - deduct 1 point for this question and show incorrect state
-      setCurrentScore(prev => Math.max(0, prev - 1));
-      setQuizState(prev => ({ ...prev, selectedOption: -1, isCorrect: false }));
-    }
+    if (!isQuizTimerRunning) return;
+    const interval = setInterval(() => {
+      setQuizTimeRemaining(prev => (prev !== null && prev > 0 ? prev - 1 : prev));
+    }, 1000);
     return () => clearInterval(interval);
-  }, [viewMode, quizTimeRemaining, isAdmin, courseCompleted, quizState.selectedOption]);
+  }, [isQuizTimerRunning]);
 
   useEffect(() => {
-    if (viewMode === 'quiz') {
-      const config = materialConfigs[activeCourse.id];
-      const timerValue = config?.useGlobalTimers ? (config?.defaultQuizTimer || 60) : (config?.quizTimers?.[activeTopicId] || 0);
-      setQuizTimeRemaining(timerValue);
-    } else {
+    if (
+      currentPage === 'course' &&
+      viewMode === 'quiz' &&
+      !isAdmin &&
+      !courseCompleted &&
+      quizState.selectedOption === null &&
+      quizTimeRemaining === 0
+    ) {
+      // Quiz timer ran out - clear timer so retry won't loop, deduct 1 point once, and show timeout feedback
       setQuizTimeRemaining(null);
+      setCurrentScore(prev => Math.max(0, prev - 1));
+      setQuizState(prev => (prev.selectedOption === null ? { ...prev, selectedOption: -1, isCorrect: false } : prev));
     }
-  }, [viewMode, activeTopicId, materialConfigs, activeCourse.id]);
+  }, [currentPage, viewMode, isAdmin, courseCompleted, quizState.selectedOption, quizTimeRemaining]);
 
   const [isFullscreenActive, setIsFullscreenActive] = useState(() => !!document.fullscreenElement);
   const [localCheatingAttempts, setLocalCheatingAttempts] = useState(0);
@@ -1522,7 +1562,11 @@ export default function App() {
     activeCourse.topics.find(t => t.id === activeTopicId) || activeCourse.topics[0]
   , [activeTopicId, activeCourse]);
 
-  const currentIndex = activeCourse.topics.findIndex(t => t.id === activeTopicId);
+  const currentIndex = Math.max(0, activeCourse.topics.findIndex(t => t.id === activeTopicId));
+  const safeQuizIndex = activeTopic?.quiz?.length
+    ? Math.min(quizState.currentQuestionIndex, activeTopic.quiz.length - 1)
+    : 0;
+  const currentQuizQuestion = activeTopic?.quiz?.[safeQuizIndex];
   const progressPercent = Math.round(((currentIndex + (passedQuizzes[activeTopicId] ? 1 : 0)) / activeCourse.topics.length) * 100);
 
   const filteredTopics = useMemo(() => 
@@ -1530,6 +1574,34 @@ export default function App() {
       t.title.toLowerCase().includes(searchQuery.toLowerCase())
     )
   , [searchQuery, activeCourse]);
+
+  const startTopicQuiz = () => {
+    if (!activeTopic?.quiz?.length) {
+      setPassedQuizzes(prev => ({ ...prev, [activeTopicId]: true }));
+      setTopicTimeRemaining(null);
+      return;
+    }
+    setQuizState({ currentQuestionIndex: 0, selectedOption: null, isCorrect: null });
+    setTopicTimeRemaining(null);
+    setQuizTimeRemaining(
+      !isAdmin && !courseCompleted ? getQuizTimerSeconds(activeCourse.id, activeTopicId) : null
+    );
+    setViewMode('quiz');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    if (topicTimeRemaining === 0 && currentPage === 'course' && viewMode === 'material') {
+      startTopicQuiz();
+    }
+  }, [topicTimeRemaining, currentPage, viewMode, activeTopicId, activeCourse.id]);
+
+  const retryCurrentQuizQuestion = () => {
+    setQuizState(prev => ({ ...prev, selectedOption: null, isCorrect: null }));
+    setQuizTimeRemaining(
+      !isAdmin && !courseCompleted ? getQuizTimerSeconds(activeCourse.id, activeTopicId) : null
+    );
+  };
 
   const handleNextTopic = (isForced: boolean = false) => {
     let nextScore = currentScore;
@@ -1544,17 +1616,20 @@ export default function App() {
       setViewMode('material');
       setQuizState({ currentQuestionIndex: 0, selectedOption: null, isCorrect: null });
       setTopicTimeRemaining(null); // Force reset for next topic
+      setQuizTimeRemaining(null);
     } else if (isForced) {
       handleCourseCompletion(nextScore);
     }
   };
 
   const handleAnswer = (optionIndex: number) => {
-    const isCorrect = optionIndex === activeTopic.quiz[quizState.currentQuestionIndex].correctAnswer;
+    if (quizState.selectedOption !== null || !currentQuizQuestion) return;
+    setQuizTimeRemaining(null);
+    const isCorrect = optionIndex === currentQuizQuestion.correctAnswer;
     setQuizState(prev => ({ ...prev, selectedOption: optionIndex, isCorrect }));
 
     if (isCorrect) {
-      if (quizState.currentQuestionIndex === activeTopic.quiz.length - 1) {
+      if (safeQuizIndex === activeTopic.quiz.length - 1) {
         setPassedQuizzes(prev => ({ ...prev, [activeTopicId]: true }));
         
         // If this is the last topic and quiz is passed, complete course
@@ -1634,11 +1709,15 @@ export default function App() {
   };
 
   const nextQuestion = () => {
+    const totalQuestions = activeTopic?.quiz?.length || 0;
     setQuizState(prev => ({
-      currentQuestionIndex: prev.currentQuestionIndex + 1,
+      currentQuestionIndex: Math.min(prev.currentQuestionIndex + 1, Math.max(0, totalQuestions - 1)),
       selectedOption: null,
       isCorrect: null,
     }));
+    setQuizTimeRemaining(
+      !isAdmin && !courseCompleted ? getQuizTimerSeconds(activeCourse.id, activeTopicId) : null
+    );
   };
 
   const handleSendAnnouncement = async () => {
@@ -10845,12 +10924,11 @@ export default function App() {
                                   <h3 className="text-xl font-extrabold text-slate-900 dark:text-white mb-1.5">Siap untuk evaluasi?</h3>
                                   <p className="text-slate-600 dark:text-slate-300 text-sm mb-6 max-w-md mx-auto">Selesaikan kuis singkat untuk memastikan pemahamanmu dan membuka topik berikutnya.</p>
                                   <button 
-                                    onClick={() => setViewMode('quiz')}
+                                    onClick={startTopicQuiz}
                                       disabled={
                                       (() => {
-                                        const config = materialConfigs[activeCourse.id];
-                                        const waitTime = config?.useGlobalTimers ? (config?.defaultTopicTimer || 70) : (config?.topicTimers?.[activeTopicId] || 0);
-                                        const quizAvailableAt = config?.useGlobalTimers ? (config?.defaultQuizAvailableAt || 40) : (config?.quizAvailableAt?.[activeTopicId] || 0);
+                                        const waitTime = getTopicWaitTimerSeconds(activeCourse.id, activeTopicId);
+                                        const quizAvailableAt = getQuizAvailableAtSeconds(activeCourse.id, activeTopicId);
                                         if (quizAvailableAt > 0 && quizAvailableAt < waitTime) {
                                           return topicTimeRemaining !== null && topicTimeRemaining > (waitTime - quizAvailableAt);
                                         }
@@ -10861,12 +10939,11 @@ export default function App() {
                                   >
                                     <Code size={18} />
                                     {(() => {
-                                      const config = materialConfigs[activeCourse.id];
-                                      const waitTime = config?.useGlobalTimers ? (config?.defaultTopicTimer || 120) : (config?.topicTimers?.[activeTopicId] || 0);
-                                      const quizAvailableAt = config?.useGlobalTimers ? (config?.defaultQuizAvailableAt || 60) : (config?.quizAvailableAt?.[activeTopicId] || 0);
-                                      const threshold = waitTime - quizAvailableAt;
+                                      const waitTime = getTopicWaitTimerSeconds(activeCourse.id, activeTopicId);
+                                      const quizAvailableAt = getQuizAvailableAtSeconds(activeCourse.id, activeTopicId);
+                                      const threshold = Math.max(0, waitTime - quizAvailableAt);
                                       
-                                      if (topicTimeRemaining !== null && topicTimeRemaining > threshold && threshold >= 0) {
+                                      if (topicTimeRemaining !== null && topicTimeRemaining > threshold) {
                                         return `Tunggu ${topicTimeRemaining - threshold}s`;
                                       }
                                       return passedQuizzes[activeTopicId] ? 'Ulangi Kuis Materi' : 'Mulai Kuis Materi';
@@ -10882,11 +10959,26 @@ export default function App() {
                   ) : (
                       /* Quiz Section */
                       <div className="quiz-container flex flex-col">
+                        {!currentQuizQuestion ? (
+                          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center">
+                            <p className="text-slate-600 dark:text-slate-300 font-semibold mb-4">Belum ada soal kuis untuk materi ini.</p>
+                            <button
+                              onClick={() => {
+                                setViewMode('material');
+                                setQuizTimeRemaining(null);
+                              }}
+                              className="px-5 py-2.5 bg-brand hover:bg-brand-hover text-white rounded-xl font-bold text-sm cursor-pointer"
+                            >
+                              Kembali ke Materi
+                            </button>
+                          </div>
+                        ) : (
                         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs flex flex-col">
                           <div className="bg-slate-900 dark:bg-slate-950 p-6 md:p-8 text-white shrink-0 z-10 border-b border-transparent dark:border-slate-800">
                             <div className="flex items-center justify-between mb-4 tabular-nums">
                               <button 
                                 onClick={() => {
+                                  setQuizTimeRemaining(null);
                                   setViewMode('material');
                                   window.scrollTo({ top: 0, behavior: 'smooth' });
                                 }}
@@ -10903,12 +10995,12 @@ export default function App() {
                                   </span>
                                 )}
                                 <span className="px-2.5 py-1 bg-slate-800 rounded-lg text-xs font-mono font-bold text-slate-300 border border-slate-700">
-                                  Soal {quizState.currentQuestionIndex + 1} / {activeTopic.quiz.length}
+                                  Soal {safeQuizIndex + 1} / {activeTopic.quiz.length}
                                 </span>
                               </div>
                             </div>
                             <h3 className="text-lg md:text-2xl font-extrabold leading-snug tracking-tight">
-                              {activeTopic.quiz[quizState.currentQuestionIndex].question}
+                              {currentQuizQuestion.question}
                             </h3>
                           </div>
                           
@@ -10928,12 +11020,18 @@ export default function App() {
                                       quizState.isCorrect ? "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70" : "bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70"
                                     )}>
                                       {quizState.isCorrect ? <CheckCircle size={14} /> : <AlertTriangle size={14} />}
-                                      <span>{quizState.isCorrect ? "Jawaban Benar!" : "Kurang Tepat"}</span>
+                                      <span>
+                                        {quizState.isCorrect
+                                          ? "Jawaban Benar!"
+                                          : quizState.selectedOption === -1
+                                            ? "Waktu Habis! (-1 Poin)"
+                                            : "Kurang Tepat"}
+                                      </span>
                                     </div>
 
                                     <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
                                       {quizState.isCorrect ? (
-                                        quizState.currentQuestionIndex < activeTopic.quiz.length - 1 ? (
+                                        safeQuizIndex < activeTopic.quiz.length - 1 ? (
                                           <button 
                                             onClick={nextQuestion}
                                             className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold transition-colors flex items-center justify-center gap-2 text-sm cursor-pointer"
@@ -10941,7 +11039,7 @@ export default function App() {
                                             Lanjut
                                             <ChevronRight size={16} />
                                           </button>
-                                        ) : (
+                                        ) : activeCourse.topics[currentIndex + 1] ? (
                                           <button 
                                             onClick={() => handleNextTopic()}
                                             className="w-full sm:w-auto px-5 py-2.5 bg-brand hover:bg-brand-hover text-white rounded-xl font-bold transition-colors flex items-center justify-center gap-2 text-sm cursor-pointer"
@@ -10949,10 +11047,24 @@ export default function App() {
                                             Materi Berikutnya
                                             <ChevronRight size={16} />
                                           </button>
+                                        ) : (
+                                          <button 
+                                            onClick={() => {
+                                              if (courseCompleted) {
+                                                setShowCompletionPopup(true);
+                                              } else {
+                                                handleCourseCompletion();
+                                              }
+                                            }}
+                                            className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold transition-colors flex items-center justify-center gap-2 text-sm cursor-pointer"
+                                          >
+                                            <CheckCircle size={16} />
+                                            Selesaikan & Lihat Skor
+                                          </button>
                                         )
                                       ) : (
                                         <button 
-                                          onClick={() => setQuizState({ ...quizState, selectedOption: null, isCorrect: null })}
+                                          onClick={retryCurrentQuizQuestion}
                                           className="w-full sm:w-auto px-5 py-2.5 bg-slate-800 dark:bg-slate-700 hover:bg-slate-900 dark:hover:bg-slate-600 text-white rounded-xl font-bold transition-colors flex items-center justify-center gap-2 text-sm cursor-pointer"
                                         >
                                           <RotateCcw size={15} />
@@ -10972,8 +11084,8 @@ export default function App() {
                                       {quizState.isCorrect ? "Pembahasan" : "Kunci & Pembahasan"}
                                     </span>
                                     {quizState.isCorrect 
-                                      ? activeTopic.quiz[quizState.currentQuestionIndex].explanation
-                                      : `Kunci Jawaban: ${String.fromCharCode(65 + activeTopic.quiz[quizState.currentQuestionIndex].correctAnswer)}. ${activeTopic.quiz[quizState.currentQuestionIndex].explanation}`
+                                      ? currentQuizQuestion.explanation
+                                      : `Kunci Jawaban: ${String.fromCharCode(65 + currentQuizQuestion.correctAnswer)}. ${currentQuizQuestion.explanation}`
                                     }
                                   </div>
                                 </motion.div>
@@ -10981,9 +11093,9 @@ export default function App() {
                             </AnimatePresence>
 
                             <div className="space-y-2.5">
-                              {activeTopic.quiz[quizState.currentQuestionIndex].options.map((option, idx) => {
+                              {currentQuizQuestion.options.map((option, idx) => {
                                 const isSelected = quizState.selectedOption === idx;
-                                const isCorrect = idx === activeTopic.quiz[quizState.currentQuestionIndex].correctAnswer;
+                                const isCorrect = idx === currentQuizQuestion.correctAnswer;
                                 const showResult = quizState.selectedOption !== null;
 
                                 return (
@@ -11020,6 +11132,7 @@ export default function App() {
                             </div>
                           </div>
                         </div>
+                        )}
                       </div>
                       )}
 
@@ -11090,15 +11203,13 @@ export default function App() {
                   const canProceed = gatekeepingEnabled ? passedQuizzes[activeTopicId] : true;
                   
                   if (!canProceed && !isAdmin) {
-                    const config = materialConfigs[activeCourse.id];
-                    const waitTime = config?.useGlobalTimers ? (config?.defaultTopicTimer || 120) : (config?.topicTimers?.[activeTopicId] || 0);
-                    const quizAvailableAt = config?.useGlobalTimers ? (config?.defaultQuizAvailableAt || 60) : (config?.quizAvailableAt?.[activeTopicId] || 0);
-                    const threshold = waitTime - quizAvailableAt;
-                    const isAvailable = topicTimeRemaining === null || topicTimeRemaining <= Math.max(0, threshold);
+                    const waitTime = getTopicWaitTimerSeconds(activeCourse.id, activeTopicId);
+                    const quizAvailableAt = getQuizAvailableAtSeconds(activeCourse.id, activeTopicId);
+                    const threshold = Math.max(0, waitTime - quizAvailableAt);
+                    const isAvailable = topicTimeRemaining === null || topicTimeRemaining <= threshold;
 
                     if (isAvailable) {
-                      setViewMode('quiz');
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                      startTopicQuiz();
                     }
                   } else if (nextTopic && (canProceed || isAdmin)) {
                     handleNextTopic(false);
@@ -11109,11 +11220,10 @@ export default function App() {
                 }}
                 disabled={
                   (!isAdmin && (materialConfigs[activeCourse.id]?.isGatekeepingEnabled ?? true) && !passedQuizzes[activeTopicId] && (() => {
-                    const config = materialConfigs[activeCourse.id];
-                    const waitTime = config?.useGlobalTimers ? (config?.defaultTopicTimer || 120) : (config?.topicTimers?.[activeTopicId] || 0);
-                    const quizAvailableAt = config?.useGlobalTimers ? (config?.defaultQuizAvailableAt || 60) : (config?.quizAvailableAt?.[activeTopicId] || 0);
-                    const threshold = waitTime - quizAvailableAt;
-                    return topicTimeRemaining !== null && topicTimeRemaining > Math.max(0, threshold);
+                    const waitTime = getTopicWaitTimerSeconds(activeCourse.id, activeTopicId);
+                    const quizAvailableAt = getQuizAvailableAtSeconds(activeCourse.id, activeTopicId);
+                    const threshold = Math.max(0, waitTime - quizAvailableAt);
+                    return topicTimeRemaining !== null && topicTimeRemaining > threshold;
                   })())
                 }
                 className="flex-1 py-2.5 px-4 rounded-xl font-bold text-sm text-white bg-brand flex items-center justify-center gap-2 disabled:opacity-50"
@@ -11121,10 +11231,9 @@ export default function App() {
                 {passedQuizzes[activeTopicId] 
                   ? (currentIndex === activeCourse.topics.length - 1 ? 'Selesai' : 'Lanjut') 
                   : (() => {
-                      const config = materialConfigs[activeCourse.id];
-                      const waitTime = config?.useGlobalTimers ? (config?.defaultTopicTimer || 120) : (config?.topicTimers?.[activeTopicId] || 0);
-                      const quizAvailableAt = config?.useGlobalTimers ? (config?.defaultQuizAvailableAt || 60) : (config?.quizAvailableAt?.[activeTopicId] || 0);
-                      const threshold = waitTime - quizAvailableAt;
+                      const waitTime = getTopicWaitTimerSeconds(activeCourse.id, activeTopicId);
+                      const quizAvailableAt = getQuizAvailableAtSeconds(activeCourse.id, activeTopicId);
+                      const threshold = Math.max(0, waitTime - quizAvailableAt);
                       const diff = topicTimeRemaining !== null ? (topicTimeRemaining - threshold) : 0;
                       
                       if (topicTimeRemaining !== null && diff > 0) {
