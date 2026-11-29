@@ -532,7 +532,22 @@ export default function App() {
   const [notifications, setNotifications] = useState<any[]>([]);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [studentTab, setStudentTab] = useState<'materi' | 'soal' | 'games' | 'skor' | 'profil'>('materi');
+
+  useEffect(() => {
+    const syncDesktopStudentTab = () => {
+      if (window.innerWidth >= 768 && studentTab === 'profil') {
+        setStudentTab('materi');
+      }
+    };
+    syncDesktopStudentTab();
+    window.addEventListener('resize', syncDesktopStudentTab);
+    return () => window.removeEventListener('resize', syncDesktopStudentTab);
+  }, [studentTab]);
   const [studentScoreFilter, setStudentScoreFilter] = useState<'all' | 'materi' | 'soal' | 'game'>('all');
+  const [studentRankingTab, setStudentRankingTab] = useState<'nilai' | 'game'>('nilai');
+  const [globalRankingAssessments, setGlobalRankingAssessments] = useState<any[]>([]);
+  const [globalRankingGameScores, setGlobalRankingGameScores] = useState<any[]>([]);
+  const [isLoadingGlobalRanking, setIsLoadingGlobalRanking] = useState(false);
   const [studentCatalogSearch, setStudentCatalogSearch] = useState('');
   const [studentCatalogFilter, setStudentCatalogFilter] = useState<'all' | 'todo' | 'done'>('all');
   const [soalSets, setSoalSets] = useState<SoalSet[]>([]);
@@ -1737,6 +1752,55 @@ export default function App() {
     };
   }, [isAdmin, currentStudent]);
 
+  // Real-time listener for Global Ranking (Rangking Global Nilai & Game) when student opens Rangking tab
+  useEffect(() => {
+    if (isAdmin || !currentStudent || currentPage !== 'student_dashboard' || studentTab !== 'skor') {
+      return;
+    }
+
+    setIsLoadingGlobalRanking(true);
+    let loadedAssessments = false;
+    let loadedGames = false;
+    const markDone = () => {
+      if (loadedAssessments && loadedGames) {
+        setIsLoadingGlobalRanking(false);
+      }
+    };
+
+    const unsubGlobalAssessments = onSnapshot(
+      collection(db, 'assessments'),
+      (snapshot) => {
+        setGlobalRankingAssessments(snapshot.docs.map(d => ({ id: d.id, ...d.data() as any })));
+        loadedAssessments = true;
+        markDone();
+      },
+      (error) => {
+        loadedAssessments = true;
+        markDone();
+        handleFirestoreError(error, OperationType.LIST, 'assessments');
+      }
+    );
+
+    const unsubGlobalGameScores = onSnapshot(
+      collection(db, 'game_scores'),
+      (snapshot) => {
+        setGlobalRankingGameScores(snapshot.docs.map(d => ({ id: d.id, ...d.data() as any })));
+        loadedGames = true;
+        markDone();
+      },
+      (error) => {
+        loadedGames = true;
+        markDone();
+        handleFirestoreError(error, OperationType.LIST, 'game_scores');
+      }
+    );
+
+    return () => {
+      unsubGlobalAssessments();
+      unsubGlobalGameScores();
+    };
+  }, [isAdmin, currentStudent, currentPage, studentTab]);
+
   // Real-time listener for student's Nilai Sumatif TP & Sumatif Praktikum TP
   useEffect(() => {
     if (isAdmin || !currentStudent?.id) {
@@ -2891,7 +2955,7 @@ export default function App() {
               )}>
                 <Trophy size={18} />
               </div>
-              <span className="text-[10px] font-extrabold truncate">Skor Saya</span>
+              <span className="text-[10px] font-extrabold truncate">Rangking</span>
             </button>
           </div>
         </nav>
@@ -2914,12 +2978,12 @@ export default function App() {
             </div>
           )}
 
-          {/* Side-by-side Bento Layout: Left Student Profile Card | Right Materi, Soal, Game, or Skor */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Side-by-side Bento Layout: Left Student Profile Card | Right Materi, Soal, Game, or Rangking */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
             {/* Student Profile Card: Identity, Progress, Sumatif TP & Praktikum TP Scores, and Pengumuman Guru */}
             <section className={cn(
               "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-2xs flex flex-col gap-5 transition-colors",
-              studentTab === 'profil' ? "col-span-12" : "hidden lg:block lg:col-span-4 xl:col-span-3"
+              studentTab === 'profil' ? "col-span-12" : "hidden md:block md:col-span-4 xl:col-span-3"
             )}>
             <div className="flex items-start gap-4">
               <div 
@@ -2986,7 +3050,7 @@ export default function App() {
                 type="button"
                 onClick={() => setStudentTab('soal')}
                 className="space-y-1.5 text-left group cursor-pointer rounded-xl -m-1.5 p-1.5 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
-                title="Buka tab Latihan Soal"
+                title="Buka tab Soal dan Asesmen"
               >
                 <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
                   Paket Soal
@@ -3003,14 +3067,14 @@ export default function App() {
             <button
               type="button"
               onClick={() => setIsMobileProfileExpanded(prev => !prev)}
-              className="lg:hidden w-full py-2 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              className="md:hidden w-full py-2 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               <span>{isMobileProfileExpanded ? 'Sembunyikan Detail Nilai & Info' : 'Lihat Detail Nilai & Info'}</span>
               <ChevronRight size={14} className={cn("transition-transform duration-200", isMobileProfileExpanded && "rotate-90")} />
             </button>
 
             {/* Nilai Sumatif TP & Sumatif Praktikum TP (Always visible on desktop, toggleable on mobile) */}
-            <div className={cn("grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3 pt-4 border-t border-slate-100 dark:border-slate-800 tabular-nums", !isMobileProfileExpanded && "hidden lg:grid")}>
+            <div className={cn("grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 gap-3 pt-4 border-t border-slate-100 dark:border-slate-800 tabular-nums", !isMobileProfileExpanded && "hidden md:grid")}>
               {/* Nilai Sumatif TP */}
               <div className="rounded-xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 p-3 flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
@@ -3199,7 +3263,7 @@ export default function App() {
             </section>
 
             {/* Right Column: Navigation + Main Tab Content (sejajar Kartu Profil) */}
-            <div className={cn("min-w-0 space-y-4", studentTab === 'profil' ? "hidden lg:block lg:col-span-8 xl:col-span-9" : "col-span-12 lg:col-span-8 xl:col-span-9")}>
+            <div className={cn("min-w-0 space-y-4", studentTab === 'profil' ? "hidden md:block md:col-span-8 xl:col-span-9" : "col-span-12 md:col-span-8 xl:col-span-9")}>
               {/* Desktop Tab Navigation placed directly above the content div */}
               <nav className="hidden md:flex items-center gap-1.5 bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs transition-colors">
                 <button
@@ -3224,7 +3288,7 @@ export default function App() {
                   )}
                 >
                   <ClipboardList size={14} />
-                  <span>{activeSoalSets.length > 0 ? `Latihan Soal (${activeSoalSets.length})` : 'Latihan Soal'}</span>
+                  <span>{activeSoalSets.length > 0 ? `Soal dan Asesmen (${activeSoalSets.length})` : 'Soal dan Asesmen'}</span>
                 </button>
                 <button
                   onClick={() => setStudentTab('games')}
@@ -3248,303 +3312,270 @@ export default function App() {
                   )}
                 >
                   <Trophy size={14} />
-                  <span>Skor Saya</span>
-                </button>
-                <button
-                  onClick={() => setStudentTab('profil')}
-                  className={cn(
-                    "flex-1 px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer",
-                    studentTab === 'profil'
-                      ? "bg-brand text-white shadow-2xs"
-                      : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white"
-                  )}
-                >
-                  <User size={14} />
-                  <span>Profil Saya</span>
+                  <span>Rangking</span>
                 </button>
               </nav>
 
               {studentTab === 'games' ? (
             <AdminGames isAdmin={false} currentStudent={currentStudent} studentsList={scopedStudents} />
           ) : studentTab === 'skor' ? (() => {
-            const isSoalItem = (a: any) => Boolean(a?.isSoal || String(a?.courseId || '').startsWith('soal_'));
-            const materiScores = [...scopedStudentAssessments]
-              .filter(a => !isSoalItem(a))
-              .sort((a, b) => new Date(b.completedAt || 0).getTime() - new Date(a.completedAt || 0).getTime());
-            const soalScores = [...scopedStudentAssessments]
-              .filter(a => isSoalItem(a))
-              .sort((a, b) => new Date(b.completedAt || 0).getTime() - new Date(a.completedAt || 0).getTime());
-            const gameBestScores = dedupeHighestGameScores(studentGameScores);
+            // 1. Rangking Global Nilai (jumlah semua nilai materi + soal perorangan)
+            const scopedGlobalAssessments = globalRankingAssessments.filter(a => {
+              const aYear = a.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN;
+              const aSem = a.semester || DEFAULT_SEMESTER;
+              return aYear === activeTahunPelajaran && aSem === activeSemester;
+            });
+
+            const nilaiMap: Record<string, { id: string; name: string; kelas: string; mmr: number; count: number }> = {};
+            scopedGlobalAssessments.forEach(a => {
+              const sId = String(a?.studentId || '').trim();
+              const sName = String(a?.studentName || '').trim();
+              if (!sName || sId === 'admin-preview') return;
+              const key = sId || sName.toLowerCase();
+              const scoreVal = Number(a?.score ?? 0);
+              if (!nilaiMap[key]) {
+                nilaiMap[key] = {
+                  id: sId || key,
+                  name: sName,
+                  kelas: String(a?.studentKelas || '').trim(),
+                  mmr: 0,
+                  count: 0,
+                };
+              }
+              nilaiMap[key].mmr += Number.isFinite(scoreVal) ? scoreVal : 0;
+              nilaiMap[key].count += 1;
+            });
+
+            const globalNilaiRankings = Object.values(nilaiMap)
+              .filter(item => item.count > 0)
+              .sort((a, b) => (b.mmr - a.mmr) || a.name.localeCompare(b.name, 'id-ID'))
+              .map((item, idx) => ({ ...item, rank: idx + 1 }));
+
+            // 2. Rangking Global Game (jumlah poin game perorangan dari skor tertinggi tiap game/stage)
+            const bestGlobalGames = dedupeHighestGameScores(globalRankingGameScores, true);
+            const gameMap: Record<string, { id: string; name: string; kelas: string; mmr: number; count: number }> = {};
+            bestGlobalGames.forEach(g => {
+              const sId = String(g?.studentId || '').trim();
+              const sName = String(g?.studentName || '').trim();
+              if (!sName || sId === 'admin-preview') return;
+              const key = sId || String(g?.studentNis || '').trim() || sName.toLowerCase();
+              const pts = Number(g?.score ?? 0);
+              if (!gameMap[key]) {
+                gameMap[key] = {
+                  id: sId || key,
+                  name: sName,
+                  kelas: String(g?.kelas || g?.studentKelas || '').trim(),
+                  mmr: 0,
+                  count: 0,
+                };
+              }
+              gameMap[key].mmr += Number.isFinite(pts) ? pts : 0;
+              gameMap[key].count += 1;
+            });
+
+            const globalGameRankings = Object.values(gameMap)
+              .filter(item => item.mmr > 0)
+              .sort((a, b) => (b.mmr - a.mmr) || a.name.localeCompare(b.name, 'id-ID'))
+              .map((item, idx) => ({ ...item, rank: idx + 1 }));
+
+            const activeList = studentRankingTab === 'nilai' ? globalNilaiRankings : globalGameRankings;
+            const myRankEntry = activeList.find(
+              item => (currentStudent?.id && item.id === currentStudent.id) || item.name.toLowerCase() === String(currentStudent?.nama || '').trim().toLowerCase()
+            );
 
             return (
-              <section className="space-y-6 pb-8">
-                {/* Skor Saya Header & Category Filter */}
+              <section className="space-y-4 pb-8">
+                {/* Rangking Header & Page Switcher */}
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 md:p-5 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4 transition-colors">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 rounded-xl flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
                       <Trophy size={20} />
                     </div>
                     <div>
-                      <h2 className="text-base md:text-lg font-extrabold text-slate-900 dark:text-slate-100 tracking-tight">Skor Saya</h2>
+                      <h2 className="text-base md:text-lg font-extrabold text-slate-900 dark:text-slate-100 tracking-tight">
+                        {studentRankingTab === 'nilai' ? 'Rangking Global Nilai' : 'Rangking Global Game'}
+                      </h2>
                       <p className="text-xs text-slate-500 dark:text-slate-400 font-medium tabular-nums">
-                        Rekap nilai Materi, Latihan Soal, dan Rekor Tertinggi Game Edukasi
+                        {studentRankingTab === 'nilai'
+                          ? 'Akumulasi MMR dari jumlah seluruh nilai Materi dan Soal per siswa'
+                          : 'Akumulasi MMR dari jumlah seluruh poin Game Edukasi per siswa'}
                       </p>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
-                    {([
-                      { id: 'all', label: 'Semua' },
-                      { id: 'materi', label: `Materi (${materiScores.length})` },
-                      { id: 'soal', label: `Latihan Soal (${soalScores.length})` },
-                      { id: 'game', label: `Game Edukasi (${gameBestScores.length})` },
-                    ] as const).map(tab => (
-                      <button
-                        key={tab.id}
-                        onClick={() => setStudentScoreFilter(tab.id)}
-                        className={cn(
-                          "px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer tabular-nums",
-                          studentScoreFilter === tab.id
-                            ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs"
-                            : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-                        )}
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
+                  <div className="grid grid-cols-2 sm:flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setStudentRankingTab('nilai')}
+                      className={cn(
+                        "px-3 py-2 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer text-center",
+                        studentRankingTab === 'nilai'
+                          ? "bg-amber-600 text-white shadow-2xs"
+                          : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                      )}
+                    >
+                      Rangking Global Nilai
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStudentRankingTab('game')}
+                      className={cn(
+                        "px-3 py-2 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer text-center",
+                        studentRankingTab === 'game'
+                          ? "bg-indigo-600 text-white shadow-2xs"
+                          : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                      )}
+                    >
+                      Rangking Global Game
+                    </button>
                   </div>
                 </div>
 
-                {/* 1. Skor Materi */}
-                {(studentScoreFilter === 'all' || studentScoreFilter === 'materi') && (
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-2xs transition-colors">
-                    <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-brand/10 dark:bg-blue-950/60 text-brand dark:text-blue-400 flex items-center justify-center shrink-0">
-                          <BookOpen size={16} />
-                        </div>
-                        <div>
-                          <h3 className="font-extrabold text-slate-900 dark:text-slate-100 text-sm md:text-base">Skor Materi Pembelajaran</h3>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium tabular-nums">{materiScores.length} materi selesai</p>
-                        </div>
+                {/* Highlight posisi siswa saat ini */}
+                {myRankEntry && (
+                  <div className={cn(
+                    "rounded-2xl border p-3.5 md:p-4 flex items-center justify-between gap-3 tabular-nums transition-colors",
+                    studentRankingTab === 'nilai'
+                      ? "bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/70"
+                      : "bg-indigo-50/80 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800/70"
+                  )}>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={cn(
+                        "w-9 h-9 rounded-xl font-black font-mono text-sm flex items-center justify-center text-white shrink-0",
+                        studentRankingTab === 'nilai' ? "bg-amber-600" : "bg-indigo-600"
+                      )}>
+                        #{myRankEntry.rank}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Posisi Anda Saat Ini</p>
+                        <p className="text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">{myRankEntry.name}</p>
                       </div>
                     </div>
-
-                    {materiScores.length > 0 ? (
-                      <>
-                        <div className="hidden md:block overflow-x-auto">
-                          <table className="w-full text-left border-collapse tabular-nums">
-                            <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800">
-                              <tr className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                                <th className="px-5 py-3">Judul Materi</th>
-                                <th className="px-5 py-3 text-center">Skor</th>
-                                <th className="px-5 py-3 text-right">Tanggal Selesai</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-                              {materiScores.map(a => (
-                                <tr key={a.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                                  <td className="px-5 py-3.5 font-bold text-slate-900 dark:text-slate-100">{a.courseTitle}</td>
-                                  <td className="px-5 py-3.5 text-center">
-                                    <span className={cn(
-                                      "font-mono font-extrabold text-sm",
-                                      a.score >= 80 ? "text-emerald-700 dark:text-emerald-400" : a.score >= 60 ? "text-amber-700 dark:text-amber-400" : "text-rose-700 dark:text-rose-400"
-                                    )}>
-                                      {a.score}
-                                    </span>
-                                  </td>
-                                  <td className="px-5 py-3.5 text-right text-slate-500 dark:text-slate-400 text-xs font-medium">
-                                    {a.completedAt ? new Date(a.completedAt).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }) : '-'}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-                          {materiScores.map(a => (
-                            <div key={a.id} className="p-4 flex items-center justify-between gap-3 tabular-nums">
-                              <div className="min-w-0">
-                                <h4 className="font-bold text-slate-900 dark:text-slate-100 text-sm truncate">{a.courseTitle}</h4>
-                                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
-                                  {a.completedAt ? new Date(a.completedAt).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) : '-'}
-                                </p>
-                              </div>
-                              <span className={cn(
-                                "font-mono font-extrabold text-base shrink-0",
-                                a.score >= 80 ? "text-emerald-700 dark:text-emerald-400" : a.score >= 60 ? "text-amber-700 dark:text-amber-400" : "text-rose-700 dark:text-rose-400"
-                              )}>
-                                {a.score}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </>
-                    ) : (
-                      <div className="p-8 text-center text-slate-400 dark:text-slate-500 text-xs md:text-sm font-medium">
-                        Belum ada skor materi pembelajaran yang tersimpan.
-                      </div>
-                    )}
+                    <div className="text-right shrink-0">
+                      <span className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">Total MMR</span>
+                      <span className={cn(
+                        "font-mono font-black text-base md:text-lg",
+                        studentRankingTab === 'nilai' ? "text-amber-700 dark:text-amber-400" : "text-indigo-700 dark:text-indigo-400"
+                      )}>
+                        {myRankEntry.mmr.toLocaleString('id-ID')}
+                      </span>
+                    </div>
                   </div>
                 )}
 
-                {/* 2. Skor Latihan Soal */}
-                {(studentScoreFilter === 'all' || studentScoreFilter === 'soal') && (
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-2xs transition-colors">
-                    <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                          <ClipboardList size={16} />
-                        </div>
-                        <div>
-                          <h3 className="font-extrabold text-slate-900 dark:text-slate-100 text-sm md:text-base">Skor Latihan Soal & Ujian</h3>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium tabular-nums">{soalScores.length} paket soal dikerjakan</p>
-                        </div>
+                {/* Tabel Rangking Global */}
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-2xs transition-colors">
+                  <div className="px-4 md:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className={cn(
+                        "w-8 h-8 rounded-lg flex items-center justify-center shrink-0",
+                        studentRankingTab === 'nilai'
+                          ? "bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400"
+                          : "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400"
+                      )}>
+                        {studentRankingTab === 'nilai' ? <Trophy size={16} /> : <Gamepad2 size={16} />}
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="font-extrabold text-slate-900 dark:text-slate-100 text-sm md:text-base truncate">
+                          {studentRankingTab === 'nilai' ? 'Rangking Global Nilai' : 'Rangking Global Game'}
+                        </h3>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium tabular-nums">
+                          {activeList.length} siswa tercatat
+                        </p>
                       </div>
                     </div>
+                  </div>
 
-                    {soalScores.length > 0 ? (
-                      <>
-                        <div className="hidden md:block overflow-x-auto">
-                          <table className="w-full text-left border-collapse tabular-nums">
-                            <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800">
-                              <tr className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                                <th className="px-5 py-3">Judul Paket Soal</th>
-                                <th className="px-5 py-3 text-center">Skor</th>
-                                <th className="px-5 py-3 text-right">Tanggal Selesai</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-                              {soalScores.map(a => {
-                                const matchedSoal = soalSets.find(s => `soal_${s.id}` === a.courseId);
-                                const showScore = matchedSoal?.isScoreVisible ?? true;
-                                return (
-                                  <tr key={a.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                                    <td className="px-5 py-3.5 font-bold text-slate-900 dark:text-slate-100">{a.courseTitle}</td>
-                                    <td className="px-5 py-3.5 text-center">
-                                      {showScore ? (
-                                        <span className={cn(
-                                          "font-mono font-extrabold text-sm",
-                                          a.score >= 80 ? "text-emerald-700 dark:text-emerald-400" : a.score >= 60 ? "text-amber-700 dark:text-amber-400" : "text-rose-700 dark:text-rose-400"
-                                        )}>
-                                          {a.score}
-                                        </span>
-                                      ) : (
-                                        <span className="text-xs font-semibold text-slate-400 dark:text-slate-500">Disembunyikan</span>
-                                      )}
-                                    </td>
-                                    <td className="px-5 py-3.5 text-right text-slate-500 dark:text-slate-400 text-xs font-medium">
-                                      {a.completedAt ? new Date(a.completedAt).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }) : '-'}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-                          {soalScores.map(a => {
-                            const matchedSoal = soalSets.find(s => `soal_${s.id}` === a.courseId);
-                            const showScore = matchedSoal?.isScoreVisible ?? true;
+                  {isLoadingGlobalRanking && activeList.length === 0 ? (
+                    <div className="p-10 text-center text-slate-400 dark:text-slate-500 text-xs md:text-sm font-medium">
+                      Memuat papan rangking global...
+                    </div>
+                  ) : activeList.length > 0 ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse tabular-nums">
+                        <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800">
+                          <tr className="text-xs font-extrabold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
+                            <th className="px-3.5 md:px-5 py-3 w-20 text-center">Rangking</th>
+                            <th className="px-3.5 md:px-5 py-3">Nama</th>
+                            <th className="px-3.5 md:px-5 py-3 text-right">MMR</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs md:text-sm">
+                          {activeList.map((row) => {
+                            const isMe = (currentStudent?.id && row.id === currentStudent.id) ||
+                              row.name.toLowerCase() === String(currentStudent?.nama || '').trim().toLowerCase();
                             return (
-                              <div key={a.id} className="p-4 flex items-center justify-between gap-3 tabular-nums">
-                                <div className="min-w-0">
-                                  <h4 className="font-bold text-slate-900 dark:text-slate-100 text-sm truncate">{a.courseTitle}</h4>
-                                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
-                                    {a.completedAt ? new Date(a.completedAt).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) : '-'}
-                                  </p>
-                                </div>
-                                <span className={cn(
-                                  "font-mono font-extrabold text-base shrink-0",
-                                  !showScore ? "text-xs text-slate-400 dark:text-slate-500 font-sans" :
-                                  a.score >= 80 ? "text-emerald-700 dark:text-emerald-400" : a.score >= 60 ? "text-amber-700 dark:text-amber-400" : "text-rose-700 dark:text-rose-400"
-                                )}>
-                                  {showScore ? a.score : 'Tersimpan'}
-                                </span>
-                              </div>
+                              <tr
+                                key={`${studentRankingTab}-${row.id}`}
+                                className={cn(
+                                  "transition-colors",
+                                  isMe
+                                    ? (studentRankingTab === 'nilai'
+                                      ? "bg-amber-50/70 dark:bg-amber-950/25"
+                                      : "bg-indigo-50/70 dark:bg-indigo-950/25")
+                                    : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                                )}
+                              >
+                                <td className="px-3.5 md:px-5 py-3 text-center">
+                                  <span className={cn(
+                                    "inline-flex items-center justify-center min-w-[28px] h-7 px-2 rounded-lg font-mono font-black text-xs",
+                                    row.rank === 1
+                                      ? "bg-amber-400 text-slate-950 shadow-2xs"
+                                      : row.rank === 2
+                                      ? "bg-slate-300 dark:bg-slate-600 text-slate-900 dark:text-white"
+                                      : row.rank === 3
+                                      ? "bg-amber-700/85 text-white"
+                                      : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                                  )}>
+                                    {row.rank}
+                                  </span>
+                                </td>
+                                <td className="px-3.5 md:px-5 py-3">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="font-bold text-slate-900 dark:text-slate-100 break-words">
+                                      {row.name}
+                                    </span>
+                                    {isMe && (
+                                      <span className={cn(
+                                        "px-1.5 py-0.5 rounded text-[10px] font-black shrink-0",
+                                        studentRankingTab === 'nilai'
+                                          ? "bg-amber-200/80 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200"
+                                          : "bg-indigo-200/80 dark:bg-indigo-900/70 text-indigo-900 dark:text-indigo-200"
+                                      )}>
+                                        Anda
+                                      </span>
+                                    )}
+                                  </div>
+                                  {row.kelas && (
+                                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
+                                      Kelas {row.kelas}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-3.5 md:px-5 py-3 text-right">
+                                  <span className={cn(
+                                    "font-mono font-black text-sm md:text-base",
+                                    studentRankingTab === 'nilai'
+                                      ? "text-amber-700 dark:text-amber-400"
+                                      : "text-indigo-700 dark:text-indigo-400"
+                                  )}>
+                                    {row.mmr.toLocaleString('id-ID')}
+                                  </span>
+                                </td>
+                              </tr>
                             );
                           })}
-                        </div>
-                      </>
-                    ) : (
-                      <div className="p-8 text-center text-slate-400 dark:text-slate-500 text-xs md:text-sm font-medium">
-                        Belum ada skor latihan soal yang tersimpan.
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* 3. Skor Game Edukasi (Rekor Tertinggi per Game/Stage) */}
-                {(studentScoreFilter === 'all' || studentScoreFilter === 'game') && (
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-2xs transition-colors">
-                    <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                          <Gamepad2 size={16} />
-                        </div>
-                        <div>
-                          <h3 className="font-extrabold text-slate-900 dark:text-slate-100 text-sm md:text-base">Skor Tertinggi Game Edukasi</h3>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium tabular-nums">
-                            Hanya mencatat skor tertinggi per game / stage ({gameBestScores.length} rekor)
-                          </p>
-                        </div>
-                      </div>
+                        </tbody>
+                      </table>
                     </div>
-
-                    {gameBestScores.length > 0 ? (
-                      <>
-                        <div className="hidden md:block overflow-x-auto">
-                          <table className="w-full text-left border-collapse tabular-nums">
-                            <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800">
-                              <tr className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                                <th className="px-5 py-3">Nama Permainan & Stage</th>
-                                <th className="px-5 py-3 text-center">Rekor Tertinggi</th>
-                                <th className="px-5 py-3 text-right">Diperbarui</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-                              {gameBestScores.map(g => (
-                                <tr key={g.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                                  <td className="px-5 py-3.5 font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                                    <Trophy size={14} className="text-amber-500 shrink-0" />
-                                    <span>{g.gameTitle || g.gameId || 'Game Edukasi'}</span>
-                                  </td>
-                                  <td className="px-5 py-3.5 text-center">
-                                    <span className="font-mono font-extrabold text-sm text-indigo-700 dark:text-indigo-400">
-                                      {g.score} Poin
-                                    </span>
-                                  </td>
-                                  <td className="px-5 py-3.5 text-right text-slate-500 dark:text-slate-400 text-xs font-medium">
-                                    {formatScoreTimestamp(g)}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-                          {gameBestScores.map(g => (
-                            <div key={g.id} className="p-4 flex items-center justify-between gap-3 tabular-nums">
-                              <div className="min-w-0">
-                                <h4 className="font-bold text-slate-900 dark:text-slate-100 text-sm truncate">{g.gameTitle || g.gameId || 'Game Edukasi'}</h4>
-                                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
-                                  {formatScoreTimestamp(g)}
-                                </p>
-                              </div>
-                              <span className="font-mono font-extrabold text-sm text-indigo-700 dark:text-indigo-400 shrink-0">
-                                {g.score} Poin
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </>
-                    ) : (
-                      <div className="p-8 text-center text-slate-400 dark:text-slate-500 text-xs md:text-sm font-medium">
-                        Belum ada rekor game edukasi. Mainkan game untuk mencetak skor tertinggi!
-                      </div>
-                    )}
-                  </div>
-                )}
+                  ) : (
+                    <div className="p-10 text-center text-slate-400 dark:text-slate-500 text-xs md:text-sm font-medium">
+                      {studentRankingTab === 'nilai'
+                        ? 'Belum ada data nilai materi atau soal yang tercatat pada semester ini.'
+                        : 'Belum ada data poin game edukasi yang tercatat.'}
+                    </div>
+                  )}
+                </div>
               </section>
             );
           })() : (
@@ -3561,7 +3592,7 @@ export default function App() {
                     </div>
                     <div className="min-w-0">
                       <h2 className="text-base md:text-lg font-extrabold text-slate-900 dark:text-slate-100 tracking-tight truncate">
-                        {studentTab === 'soal' ? 'Latihan & Ujian Soal' : 'Materi Pembelajaran'}
+                        {studentTab === 'soal' ? 'Soal dan Asesmen' : 'Materi Pembelajaran'}
                       </h2>
                       <p className="text-xs text-slate-500 dark:text-slate-400 font-medium tabular-nums">
                         {studentTab === 'soal'
@@ -3609,7 +3640,7 @@ export default function App() {
                 {/* Grid Content */}
                 {studentTab === 'soal' ? (
                   displayedSoalSets.length > 0 ? (
-                    <div className="grid grid-cols-3 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
+                    <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-4">
                       {displayedSoalSets.map((set, index) => {
                         const courseKey = `soal_${set.id}`;
                         const studentAssessment = scopedStudentAssessments.find(a => a.studentId === currentStudent?.id && a.courseId === courseKey);
@@ -3622,7 +3653,7 @@ export default function App() {
                           ? `Kelas ${studentKelas}`
                           : (set.kelas || 'Semua Kelas');
                         const timerText = set.timerMode === 'per_soal'
-                          ? `${set.defaultQuestionTimerSeconds || 30} dtk / soal`
+                          ? `${set.defaultQuestionTimerSeconds || 30}s / soal`
                           : set.titleTimerSeconds > 0
                           ? `${Math.ceil(set.titleTimerSeconds / 60)} Menit`
                           : 'Tanpa Batas';
@@ -3646,7 +3677,7 @@ export default function App() {
                             )}
                           >
                             {/* Illustrated Cover Banner */}
-                            <div className={cn("relative h-36 w-full overflow-hidden bg-gradient-to-br shrink-0", coverArt.fallbackGradient)}>
+                            <div className={cn("relative h-24 sm:h-36 w-full overflow-hidden bg-gradient-to-br shrink-0", coverArt.fallbackGradient)}>
                               {coverArt.isCustomSvg ? (
                                 <svg
                                   viewBox="0 0 320 144"
@@ -3670,7 +3701,7 @@ export default function App() {
                               ) : (
                                 <>
                                   <div className="absolute inset-0 flex items-center justify-center opacity-20 text-white pointer-events-none">
-                                    <ClipboardList size={42} />
+                                    <ClipboardList size={36} />
                                   </div>
                                   <img
                                     src={coverArt.image}
@@ -3680,88 +3711,75 @@ export default function App() {
                                   />
                                 </>
                               )}
-                              <div className="absolute inset-0 z-20 bg-gradient-to-b from-slate-950/60 via-transparent to-slate-950/75" />
+                              <div className="absolute inset-0 z-20 bg-gradient-to-b from-slate-950/65 via-slate-950/15 to-slate-950/80" />
 
                               {/* Top unboxed kicker & status */}
-                              <div className="absolute top-3 left-4 right-4 z-30 flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <span className="text-[11px] font-mono font-bold tracking-wider text-white tabular-nums drop-shadow-xs">
+                              <div className="absolute top-2 left-2.5 right-2.5 sm:top-3 sm:left-4 sm:right-4 z-30 flex items-center justify-between gap-1.5">
+                                <div className="flex items-center gap-1 min-w-0">
+                                  <span className="text-[10px] sm:text-[11px] font-mono font-bold tracking-wider text-white tabular-nums drop-shadow-xs whitespace-nowrap">
                                     Paket {String(index + 1).padStart(2, '0')}
                                   </span>
                                   {isSumatif && (
-                                    <span className="px-2 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[10px] font-black tracking-wider uppercase shadow-xs">
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] sm:text-[10px] font-black tracking-wider uppercase shadow-xs">
                                       SUMATIF
                                     </span>
                                   )}
                                 </div>
-                                {hasCompleted ? (
-                                  <span className="inline-flex items-center gap-1 text-emerald-200 text-xs font-extrabold whitespace-nowrap drop-shadow-xs">
-                                    <CheckCircle size={14} /> Selesai
-                                  </span>
-                                ) : (
-                                  <span className="text-[11px] font-semibold text-white/95 truncate max-w-[140px] drop-shadow-xs">
-                                    {targetDisplayLabel}
+                                {hasCompleted && (
+                                  <span className="inline-flex items-center gap-1 text-emerald-200 text-[10px] sm:text-xs font-extrabold whitespace-nowrap drop-shadow-xs shrink-0">
+                                    <CheckCircle size={12} className="sm:w-3.5 sm:h-3.5" /> Selesai
                                   </span>
                                 )}
                               </div>
 
                               {/* Bottom banner metadata */}
-                              <div className="absolute bottom-3 left-4 right-4 z-30 flex items-end justify-between gap-2">
-                                <p className="text-xs font-bold text-white truncate drop-shadow-xs">
+                              <div className="absolute bottom-2 left-2.5 right-2.5 sm:bottom-3 sm:left-4 sm:right-4 z-30 flex items-end justify-between gap-2">
+                                <p className="text-[10px] sm:text-xs font-bold text-white truncate drop-shadow-xs">
                                   {isSumatif ? 'Evaluasi Sumatif' : coverArt.label}
                                 </p>
-                                <span className="text-[11px] font-mono font-semibold text-white/95 tabular-nums whitespace-nowrap shrink-0 drop-shadow-xs">
+                                <span className="hidden sm:inline text-[11px] font-mono font-semibold text-white/95 tabular-nums whitespace-nowrap shrink-0 drop-shadow-xs">
                                   {set.isFullScreen ? 'Mode Ujian' : 'Mode Latihan'}
                                 </span>
                               </div>
                             </div>
 
                             {/* Card Body */}
-                            <div className="p-4 flex-1 flex flex-col">
-                              {isSumatif && (
-                                <div className="mb-1.5 flex items-center gap-1.5">
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[10px] font-black uppercase tracking-wider">
-                                    SUMATIF
-                                  </span>
+                            <div className="p-3 sm:p-4 flex-1 flex flex-col">
+                              {(isSumatif || isAsesmenHarianLinked) && (
+                                <div className="mb-1.5 flex flex-wrap items-center gap-1">
+                                  {isSumatif && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[9px] sm:text-[10px] font-black uppercase tracking-wider">
+                                      SUMATIF
+                                    </span>
+                                  )}
                                   {isAsesmenHarianLinked && (
-                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">
-                                      Asesmen Harian
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[9px] sm:text-[10px] font-bold truncate max-w-full">
+                                      Asesmen{!isSumatif ? ` · ${studentKelas}` : ''}
                                     </span>
                                   )}
                                 </div>
                               )}
-                              {!isSumatif && isAsesmenHarianLinked && (
-                                <div className="mb-1.5">
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">
-                                    Asesmen Harian · Kelas {studentKelas}
-                                  </span>
-                                </div>
-                              )}
-                              <h3 className="font-extrabold text-sm md:text-[15px] text-slate-900 dark:text-slate-100 leading-snug mb-1.5 group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors line-clamp-2">
+                              <h3 className="font-extrabold text-xs sm:text-sm md:text-[15px] text-slate-900 dark:text-slate-100 leading-snug mb-1.5 group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors break-words">
                                 {set.title}
                               </h3>
-                              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 mb-3.5">
+                              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2 mb-3">
                                 {set.description || 'Uji pemahaman materi dengan butir soal pilihan ganda terukur dan umpan balik otomatis.'}
                               </p>
 
                               {/* Clean unboxed specs strip */}
-                              <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800 border-y border-slate-100 dark:border-slate-800 py-2 mb-3.5 tabular-nums">
-                                <div className="pr-1.5">
-                                  <span className="block text-[10px] font-semibold text-slate-400 dark:text-slate-500">Butir</span>
+                              <div className="grid grid-cols-2 divide-x divide-slate-200 dark:divide-slate-800 border-y border-slate-100 dark:border-slate-800 py-2 mb-3 tabular-nums mt-auto">
+                                <div className="pr-2">
+                                  <span className="block text-[9px] sm:text-[10px] font-semibold text-slate-400 dark:text-slate-500">Butir</span>
                                   <span className="text-[11px] font-extrabold text-slate-800 dark:text-slate-200">{activeQs.length} PG</span>
                                 </div>
-                                <div className="px-2">
-                                  <span className="block text-[10px] font-semibold text-slate-400 dark:text-slate-500">Durasi</span>
-                                  <span className="text-[11px] font-extrabold text-slate-800 dark:text-slate-200 truncate block">{timerText}</span>
-                                </div>
                                 <div className="pl-2">
-                                  <span className="block text-[10px] font-semibold text-slate-400 dark:text-slate-500">Target</span>
-                                  <span className="text-[11px] font-extrabold text-slate-800 dark:text-slate-200 truncate block">{targetDisplayLabel}</span>
+                                  <span className="block text-[9px] sm:text-[10px] font-semibold text-slate-400 dark:text-slate-500">Durasi</span>
+                                  <span className="text-[11px] font-extrabold text-slate-800 dark:text-slate-200 truncate block">{timerText}</span>
                                 </div>
                               </div>
 
                               {/* Footer Action Row */}
-                              <div className="mt-auto flex items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
                                 {hasCompleted ? (
                                   <>
                                     {(set.isScoreVisible ?? true) ? (
@@ -3770,23 +3788,23 @@ export default function App() {
                                         (studentAssessment?.score ?? 0) >= 80 ? "text-emerald-700 dark:text-emerald-400" :
                                         (studentAssessment?.score ?? 0) >= 60 ? "text-amber-700 dark:text-amber-400" : "text-rose-700 dark:text-rose-400"
                                       )}>
-                                        Skor: {studentAssessment?.score}/100
+                                        Skor: {studentAssessment?.score}
                                       </span>
                                     ) : (
                                       <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Tersimpan</span>
                                     )}
-                                    <span className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 group-hover:bg-emerald-50 dark:group-hover:bg-emerald-950/60 group-hover:text-emerald-700 dark:group-hover:text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors">
-                                      Detail <ArrowRight size={13} className="group-hover:translate-x-0.5 transition-transform" />
+                                    <span className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 group-hover:bg-emerald-50 dark:group-hover:bg-emerald-950/60 group-hover:text-emerald-700 dark:group-hover:text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ml-auto">
+                                      Detail <ArrowRight size={12} className="group-hover:translate-x-0.5 transition-transform" />
                                     </span>
                                   </>
                                 ) : (
                                   <>
-                                    <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 truncate">Siap dikerjakan</span>
+                                    <span className="hidden sm:inline text-[11px] font-medium text-slate-400 dark:text-slate-500 truncate">Siap dikerjakan</span>
                                     <span className={cn(
-                                      "px-3 py-1.5 rounded-xl text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs transition-colors",
+                                      "w-full sm:w-auto justify-center px-3 py-1.5 rounded-xl text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs transition-colors",
                                       isSumatif ? "bg-amber-600 group-hover:bg-amber-700" : "bg-emerald-600 group-hover:bg-emerald-700"
                                     )}>
-                                      Kerjakan <ArrowRight size={13} className="group-hover:translate-x-0.5 transition-transform" />
+                                      Kerjakan <ArrowRight size={12} className="group-hover:translate-x-0.5 transition-transform" />
                                     </span>
                                   </>
                                 )}
@@ -3829,7 +3847,7 @@ export default function App() {
                   )
                 ) : (
                   displayedCourses.length > 0 ? (
-                    <div className="grid grid-cols-3 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
+                    <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-4">
                       {displayedCourses.map((course, index) => {
                         const studentAssessment = scopedStudentAssessments.find(a => a.studentId === currentStudent?.id && a.courseId === course.id);
                         const hasCompleted = !!studentAssessment;
@@ -3849,9 +3867,9 @@ export default function App() {
                             className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-600 rounded-2xl overflow-hidden shadow-2xs hover:shadow-lg transition-all duration-200 flex flex-col cursor-pointer"
                           >
                             {/* Illustrated Cover Banner */}
-                            <div className={cn("relative h-36 w-full overflow-hidden bg-gradient-to-br shrink-0", coverArt.fallbackGradient)}>
+                            <div className={cn("relative h-24 sm:h-36 w-full overflow-hidden bg-gradient-to-br shrink-0", coverArt.fallbackGradient)}>
                               <div className="absolute inset-0 flex items-center justify-center opacity-20 text-white pointer-events-none">
-                                <BookOpen size={42} />
+                                <BookOpen size={36} />
                               </div>
                               <img
                                 src={coverArt.image}
@@ -3859,62 +3877,62 @@ export default function App() {
                                 referrerPolicy="no-referrer"
                                 className="relative z-10 w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                               />
-                              <div className="absolute inset-0 z-20 bg-gradient-to-b from-slate-950/60 via-transparent to-slate-950/75" />
+                              <div className="absolute inset-0 z-20 bg-gradient-to-b from-slate-950/65 via-slate-950/15 to-slate-950/80" />
 
                               {/* Top unboxed kicker & status */}
-                              <div className="absolute top-3 left-4 right-4 z-30 flex items-center justify-between gap-2">
-                                <span className="text-[11px] font-mono font-bold tracking-wider text-white tabular-nums drop-shadow-xs">
+                              <div className="absolute top-2 left-2.5 right-2.5 sm:top-3 sm:left-4 sm:right-4 z-30 flex items-center justify-between gap-1.5">
+                                <span className="text-[10px] sm:text-[11px] font-mono font-bold tracking-wider text-white tabular-nums drop-shadow-xs whitespace-nowrap">
                                   Modul {String(index + 1).padStart(2, '0')}
                                 </span>
                                 {hasCompleted ? (
-                                  <span className="inline-flex items-center gap-1 text-emerald-200 text-xs font-extrabold whitespace-nowrap drop-shadow-xs">
-                                    <CheckCircle size={14} /> Selesai
+                                  <span className="inline-flex items-center gap-1 text-emerald-200 text-[10px] sm:text-xs font-extrabold whitespace-nowrap drop-shadow-xs shrink-0">
+                                    <CheckCircle size={12} className="sm:w-3.5 sm:h-3.5" /> Selesai
                                   </span>
                                 ) : (
-                                  <span className="text-[11px] font-semibold text-white/95 truncate max-w-[140px] drop-shadow-xs">
+                                  <span className="hidden sm:inline text-[11px] font-semibold text-white/95 truncate max-w-[130px] drop-shadow-xs">
                                     {course.level}
                                   </span>
                                 )}
                               </div>
 
                               {/* Bottom banner metadata */}
-                              <div className="absolute bottom-3 left-4 right-4 z-30 flex items-end justify-between gap-2">
-                                <p className="text-xs font-bold text-white truncate drop-shadow-xs">
+                              <div className="absolute bottom-2 left-2.5 right-2.5 sm:bottom-3 sm:left-4 sm:right-4 z-30 flex items-end justify-between gap-2">
+                                <p className="text-[10px] sm:text-xs font-bold text-white truncate drop-shadow-xs">
                                   {coverArt.label}
                                 </p>
-                                <span className="text-[11px] font-mono font-semibold text-white/95 tabular-nums whitespace-nowrap shrink-0 drop-shadow-xs">
+                                <span className="hidden sm:inline text-[11px] font-mono font-semibold text-white/95 tabular-nums whitespace-nowrap shrink-0 drop-shadow-xs">
                                   {isFullScreenMode ? 'Mode Ujian' : 'Mandiri'}
                                 </span>
                               </div>
                             </div>
 
                             {/* Card Body */}
-                            <div className="p-4 flex-1 flex flex-col">
-                              <h3 className="font-extrabold text-sm md:text-[15px] text-slate-900 dark:text-slate-100 leading-snug mb-1.5 group-hover:text-brand dark:group-hover:text-blue-400 transition-colors line-clamp-2">
+                            <div className="p-3 sm:p-4 flex-1 flex flex-col">
+                              <h3 className="font-extrabold text-xs sm:text-sm md:text-[15px] text-slate-900 dark:text-slate-100 leading-snug mb-1.5 group-hover:text-brand dark:group-hover:text-blue-400 transition-colors break-words">
                                 {course.title}
                               </h3>
-                              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 mb-3.5">
+                              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2 mb-3">
                                 {course.description || `Pelajari ${course.topics.length} topik terstruktur beserta evaluasi kuis interaktif.`}
                               </p>
 
                               {/* Clean unboxed specs strip */}
-                              <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800 border-y border-slate-100 dark:border-slate-800 py-2 mb-3.5 tabular-nums">
-                                <div className="pr-1.5">
-                                  <span className="block text-[10px] font-semibold text-slate-400 dark:text-slate-500">Topik</span>
+                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-2 gap-y-1.5 sm:gap-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-y border-slate-100 dark:border-slate-800 py-2 mb-3 tabular-nums mt-auto">
+                                <div className="sm:pr-2">
+                                  <span className="block text-[9px] sm:text-[10px] font-semibold text-slate-400 dark:text-slate-500">Topik</span>
                                   <span className="text-[11px] font-extrabold text-slate-800 dark:text-slate-200">{course.topics.length} Bagian</span>
                                 </div>
-                                <div className="px-2">
-                                  <span className="block text-[10px] font-semibold text-slate-400 dark:text-slate-500">Evaluasi</span>
+                                <div className="sm:px-2">
+                                  <span className="block text-[9px] sm:text-[10px] font-semibold text-slate-400 dark:text-slate-500">Evaluasi</span>
                                   <span className="text-[11px] font-extrabold text-slate-800 dark:text-slate-200">{totalCourseQuiz} Kuis</span>
                                 </div>
-                                <div className="pl-2">
-                                  <span className="block text-[10px] font-semibold text-slate-400 dark:text-slate-500">Tingkat</span>
+                                <div className="col-span-2 sm:col-span-1 pt-1 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800/70 sm:pl-2 flex sm:block items-center justify-between gap-2">
+                                  <span className="text-[9px] sm:text-[10px] font-semibold text-slate-400 dark:text-slate-500 sm:block">Tingkat</span>
                                   <span className="text-[11px] font-extrabold text-slate-800 dark:text-slate-200 truncate block">{course.level}</span>
                                 </div>
                               </div>
 
                               {/* Footer Action Row */}
-                              <div className="mt-auto flex items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
                                 {hasCompleted ? (
                                   <>
                                     <span className={cn(
@@ -3922,17 +3940,17 @@ export default function App() {
                                       (studentAssessment?.score ?? 0) >= 80 ? "text-emerald-700 dark:text-emerald-400" :
                                       (studentAssessment?.score ?? 0) >= 60 ? "text-amber-700 dark:text-amber-400" : "text-rose-700 dark:text-rose-400"
                                     )}>
-                                      Skor: {studentAssessment?.score}/100
+                                      Skor: {studentAssessment?.score}
                                     </span>
-                                    <span className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 group-hover:bg-blue-50 dark:group-hover:bg-blue-950/60 group-hover:text-brand dark:group-hover:text-blue-300 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors">
-                                      Ulangi <ArrowRight size={13} className="group-hover:translate-x-0.5 transition-transform" />
+                                    <span className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 group-hover:bg-blue-50 dark:group-hover:bg-blue-950/60 group-hover:text-brand dark:group-hover:text-blue-300 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ml-auto">
+                                      Ulangi <ArrowRight size={12} className="group-hover:translate-x-0.5 transition-transform" />
                                     </span>
                                   </>
                                 ) : (
                                   <>
-                                    <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 truncate">Belum dimulai</span>
-                                    <span className="px-3 py-1.5 rounded-xl bg-brand text-white group-hover:bg-blue-700 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs transition-colors">
-                                      Mulai <ArrowRight size={13} className="group-hover:translate-x-0.5 transition-transform" />
+                                    <span className="hidden sm:inline text-[11px] font-medium text-slate-400 dark:text-slate-500 truncate">Belum dimulai</span>
+                                    <span className="w-full sm:w-auto justify-center px-3 py-1.5 rounded-xl bg-brand text-white group-hover:bg-blue-700 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs transition-colors">
+                                      Mulai <ArrowRight size={12} className="group-hover:translate-x-0.5 transition-transform" />
                                     </span>
                                   </>
                                 )}
@@ -3962,7 +3980,7 @@ export default function App() {
                           className="mt-4 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                         >
                           <ClipboardList size={14} />
-                          Buka Latihan Soal ({activeSoalSets.length} Paket)
+                          Buka Soal dan Asesmen ({activeSoalSets.length} Paket)
                         </button>
                       )}
                     </div>
@@ -9894,7 +9912,7 @@ export default function App() {
           opacity: isSidebarOpen ? 1 : 0
         }}
         className={cn(
-          "bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col z-30 transition-all duration-300",
+          "fixed inset-y-0 left-0 md:relative shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col z-30 transition-all duration-300",
           !isSidebarOpen && "pointer-events-none overflow-hidden"
         )}
       >
@@ -10027,7 +10045,7 @@ export default function App() {
         </motion.aside>
 
       {/* Main Content Area */}
-      <main className="flex-1 flex flex-col h-full bg-slate-50 dark:bg-slate-950 relative">
+      <main className="flex-1 min-w-0 w-full flex flex-col h-full bg-slate-50 dark:bg-slate-950 relative overflow-x-hidden">
         <header className="h-16 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between px-3 md:px-8 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md z-20 sticky top-0 gap-3">
             <div className="flex items-center gap-2 md:gap-3 min-w-0">
               {!isSidebarOpen && (
@@ -10105,10 +10123,10 @@ export default function App() {
 
 
         {/* Content Area */}
-        <div className="flex-1 overflow-y-auto custom-scrollbar">
+        <div className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden custom-scrollbar">
           <div className={cn(
-            "max-w-4xl mx-auto px-4 md:px-8 transition-all duration-300",
-            viewMode === 'quiz' ? "py-6 md:py-8" : "py-6 md:py-10"
+            "w-full max-w-4xl mx-auto px-2.5 sm:px-4 md:px-8 transition-all duration-300",
+            viewMode === 'quiz' ? "py-4 sm:py-6 md:py-8" : "py-4 sm:py-6 md:py-10"
           )}>
             <AnimatePresence mode="wait">
               <motion.div
@@ -10117,7 +10135,7 @@ export default function App() {
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: viewMode === 'quiz' ? -16 : 16 }}
                 transition={{ duration: 0.2 }}
-                 className="markdown-body bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 md:p-10 rounded-2xl shadow-2xs overflow-hidden"
+                 className="markdown-body w-full max-w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-6 md:p-10 rounded-2xl shadow-2xs overflow-hidden"
                >
                 {viewMode === 'material' ? (
                     <>
@@ -10205,12 +10223,12 @@ export default function App() {
                                   </p>
                                 );
                               },
-                              img: ({ src, alt, ...props }: any) => {
+                              img: ({ src, alt, width: _width, height: _height, style: _style, className: _className, ...props }: any) => {
                                 const resolvedSrc = resolveCourseImageUrl(src);
                                 const fallbackSrc = getPublicFallbackImageUrl(src);
                                 return (
-                                  <figure className="my-8 w-full rounded-2xl md:rounded-3xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shadow-md group">
-                                    <div className="relative w-full overflow-hidden bg-slate-200 dark:bg-slate-800/80 flex items-center justify-center p-2 md:p-3">
+                                  <figure className="my-5 sm:my-8 w-full max-w-full rounded-xl sm:rounded-2xl md:rounded-3xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shadow-md group">
+                                    <div className="relative w-full max-w-full overflow-hidden bg-slate-200 dark:bg-slate-800/80 flex items-center justify-center p-0 sm:p-2 md:p-3">
                                       <img
                                         src={resolvedSrc}
                                         alt={alt || "Ilustrasi Visual Materi"}
@@ -10224,16 +10242,17 @@ export default function App() {
                                             img.src = fallbackSrc;
                                           }
                                         }}
-                                        className="w-full h-auto object-contain rounded-xl md:rounded-2xl transition-transform duration-500 group-hover:scale-[1.01]"
+                                        className="block w-full max-w-full h-auto max-h-[75vh] sm:max-h-none object-contain rounded-none sm:rounded-xl md:rounded-2xl transition-transform duration-500 group-hover:scale-[1.01]"
                                         {...props}
                                       />
                                     </div>
                                     {alt && (
-                                      <figcaption className="px-5 py-3.5 bg-slate-200 dark:bg-slate-800 border-t border-slate-300 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 font-medium">
-                                        <span className="flex items-center gap-2 font-bold text-slate-800 dark:text-slate-100">
-                                          <ImageIcon size={16} className="text-brand dark:text-blue-400 shrink-0" /> {alt}
+                                      <figcaption className="px-3.5 py-2.5 sm:px-5 sm:py-3.5 bg-slate-200 dark:bg-slate-800 border-t border-slate-300 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 font-medium">
+                                        <span className="flex items-center gap-2 font-bold text-slate-800 dark:text-slate-100 min-w-0 break-words">
+                                          <ImageIcon size={15} className="text-brand dark:text-blue-400 shrink-0" />
+                                          <span className="break-words">{alt}</span>
                                         </span>
-                                        <span className="text-[10px] uppercase font-bold tracking-wider text-brand dark:text-blue-300 bg-brand/10 dark:bg-blue-900/40 border border-brand/20 dark:border-blue-800/60 px-3 py-1 rounded-full">
+                                        <span className="text-[10px] uppercase font-bold tracking-wider text-brand dark:text-blue-300 bg-brand/10 dark:bg-blue-900/40 border border-brand/20 dark:border-blue-800/60 px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-full shrink-0">
                                           💡 Ilustrasi Visual Materi
                                         </span>
                                       </figcaption>
@@ -10242,7 +10261,7 @@ export default function App() {
                                 );
                               },
                               table: ({ children }: any) => (
-                                <div className="my-6 overflow-x-auto rounded-2xl border border-slate-300 dark:border-slate-700 shadow-sm bg-slate-100 dark:bg-slate-800/60">
+                                <div className="my-5 sm:my-6 w-full max-w-full overflow-x-auto rounded-2xl border border-slate-300 dark:border-slate-700 shadow-sm bg-slate-100 dark:bg-slate-800/60">
                                   <table className="w-full text-left text-sm text-slate-700 dark:text-slate-200 border-collapse">
                                     {children}
                                   </table>
@@ -10274,7 +10293,7 @@ export default function App() {
                                       <div className="w-7 h-7 flex-shrink-0 rounded-lg bg-blue-100 dark:bg-blue-900/50 flex items-center justify-center text-brand dark:text-blue-400 font-bold text-xs mt-0.5 tabular-nums">
                                         {isOrdered ? (index + 1) : "✓"}
                                       </div>
-                                      <div className="text-slate-800 dark:text-slate-200 text-sm md:text-base leading-relaxed">{children}</div>
+                                      <div className="min-w-0 flex-1 text-slate-800 dark:text-slate-200 text-sm md:text-base leading-relaxed">{children}</div>
                                     </div>
                                   );
                                 },
@@ -10283,7 +10302,7 @@ export default function App() {
                                     <div className="w-8 h-8 flex-shrink-0 bg-brand rounded-lg flex items-center justify-center text-white mt-0.5">
                                       <Info size={16} />
                                     </div>
-                                    <div className="text-xs md:text-sm text-slate-700 dark:text-slate-200 font-medium leading-relaxed">
+                                    <div className="min-w-0 flex-1 text-xs md:text-sm text-slate-700 dark:text-slate-200 font-medium leading-relaxed">
                                       {children}
                                     </div>
                                   </div>
@@ -10293,7 +10312,7 @@ export default function App() {
                                   const lang = match ? match[1] : '';
                                   const isScratch = lang === 'scratch';
                                   return !inline && match ? (
-                                    <div className="my-6 md:my-8 rounded-2xl overflow-hidden shadow-md flex flex-col bg-slate-900 border border-transparent dark:border-slate-800">
+                                    <div className="my-5 sm:my-8 w-full max-w-full rounded-2xl overflow-hidden shadow-md flex flex-col bg-slate-900 border border-transparent dark:border-slate-800">
                                       <div className="bg-slate-800 px-4 py-2.5 flex items-center justify-between border-b border-slate-700">
                                         <div className="flex items-center gap-1.5">
                                           <div className="w-2.5 h-2.5 rounded-full bg-[#FF5F56]" />

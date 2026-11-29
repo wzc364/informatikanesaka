@@ -27,6 +27,16 @@
   overflow-wrap: break-word;
   max-width: 100%;
 }
+.markdown-body img,
+.markdown-body video {
+  max-width: 100%;
+  height: auto;
+}
+.markdown-body figure,
+.markdown-body iframe,
+.markdown-body pre {
+  max-width: 100%;
+}
 .markdown-body table {
   width: 100%;
   border-collapse: collapse;
