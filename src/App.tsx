@@ -125,10 +125,22 @@ import { APP_BACKGROUNDS, getBackgroundPreset } from './backgrounds';
 import { dedupeHighestGameScores, formatScoreTimestamp, getScoreTimestampMs, isSoalAssessment, naturalCompareKelas } from './scoreUtils';
 import { AsesmenHarianSoalLink, doesSoalSetMatchStudentClass, SoalSetTpLink } from './soalExportUtils';
 
-import kombatHeadScorpioUrl from './assets/images/kombat_head_final_scorpio.png';
-import kombatHeadKamenUrl from './assets/images/kombat_head_final_kamen.png';
-import kombatHeadKnightUrl from './assets/images/kombat_head_final_knight.png';
-import kombatHeadQueenUrl from './assets/images/kombat_head_final_queen.png';
+import kombatHeadScorpioUrl from './assets/images/kombat_avatar_scorpio.jpg';
+import kombatHeadKamenUrl from './assets/images/kombat_avatar_kamen.jpg';
+import kombatHeadKnightUrl from './assets/images/kombat_avatar_knight.jpg';
+import kombatHeadQueenUrl from './assets/images/kombat_avatar_queen.jpg';
+import berkebunAvatar1Url from './assets/images/berkebun_avatar_1.jpg';
+import berkebunAvatar2Url from './assets/images/berkebun_avatar_2.jpg';
+import berkebunAvatar3Url from './assets/images/berkebun_avatar_3.jpg';
+import berkebunAvatar4Url from './assets/images/berkebun_avatar_4.jpg';
+import sekolahBossAvatar1Url from './assets/images/sekolah_boss_avatar_1.jpg';
+import sekolahBossAvatar2Url from './assets/images/sekolah_boss_avatar_2.jpg';
+import sekolahBossAvatar3Url from './assets/images/sekolah_boss_avatar_3.jpg';
+import sekolahBossAvatar4Url from './assets/images/sekolah_boss_avatar_4.jpg';
+import infoDeviceAvatar1Url from './assets/images/info_device_avatar_1.jpg';
+import infoDeviceAvatar2Url from './assets/images/info_device_avatar_2.jpg';
+import infoDeviceAvatar3Url from './assets/images/info_device_avatar_3.jpg';
+import infoDeviceAvatar4Url from './assets/images/info_device_avatar_4.jpg';
 
 export interface ProfilePictureItem {
   id: string;
@@ -139,43 +151,77 @@ export interface ProfilePictureItem {
   isCustom?: boolean;
 }
 
-const BUILTIN_KOMBAT_HEAD_MAP: Record<string, string> = {
-  kombat_1: kombatHeadScorpioUrl,
-  kombat_2: kombatHeadKamenUrl,
-  kombat_3: kombatHeadKnightUrl,
-  kombat_4: kombatHeadQueenUrl,
+const BUILTIN_PROFILE_PIC_MAP: Record<string, { name: string; url: string }> = {
+  kombat_1: { name: 'Scorpio Kombat', url: kombatHeadScorpioUrl },
+  kombat_2: { name: 'Kamen Cyber', url: kombatHeadKamenUrl },
+  kombat_3: { name: 'Knight Coder', url: kombatHeadKnightUrl },
+  kombat_4: { name: 'Queen Hacker', url: kombatHeadQueenUrl },
+  berkebun_1: { name: 'Petani Ceria', url: berkebunAvatar1Url },
+  berkebun_2: { name: 'Mbak Sari', url: berkebunAvatar2Url },
+  berkebun_3: { name: 'Lira Botani', url: berkebunAvatar3Url },
+  berkebun_4: { name: 'Kapten Bima', url: berkebunAvatar4Url },
+  sekolah_1: { name: 'Bos Keyboard', url: sekolahBossAvatar1Url },
+  sekolah_2: { name: 'Bos CPU Chippy', url: sekolahBossAvatar2Url },
+  sekolah_3: { name: 'Bos Kujang', url: sekolahBossAvatar3Url },
+  sekolah_4: { name: 'Bos Ikan Karang', url: sekolahBossAvatar4Url },
+  info_1: { name: 'PC Gaming RGB', url: infoDeviceAvatar1Url },
+  info_2: { name: 'Keyboard & Mouse', url: infoDeviceAvatar2Url },
+  info_3: { name: 'CPU & GPU Cyber', url: infoDeviceAvatar3Url },
+  info_4: { name: 'Laptop & Headset', url: infoDeviceAvatar4Url },
 };
+
+function resolveStudentAvatarUrl(url?: string | null): string {
+  if (!url) return '';
+  if (url.includes('kombat_head_final_scorpio')) return kombatHeadScorpioUrl;
+  if (url.includes('kombat_head_final_kamen')) return kombatHeadKamenUrl;
+  if (url.includes('kombat_head_final_knight')) return kombatHeadKnightUrl;
+  if (url.includes('kombat_head_final_queen')) return kombatHeadQueenUrl;
+  if (url.includes('seed=tani_muda_pro')) return berkebunAvatar1Url;
+  if (url.includes('seed=kebun_bunga_asri')) return berkebunAvatar2Url;
+  if (url.includes('seed=pohon_apel_hijau')) return berkebunAvatar3Url;
+  if (url.includes('seed=petani_organik')) return berkebunAvatar4Url;
+  if (url.includes('seed=sepeda_pagi_ria')) return sekolahBossAvatar1Url;
+  if (url.includes('seed=bus_sekolah_kuning')) return sekolahBossAvatar2Url;
+  if (url.includes('seed=ransel_merah_ceria')) return sekolahBossAvatar3Url;
+  if (url.includes('seed=semangat_belajar_pagi')) return sekolahBossAvatar4Url;
+  if (url.includes('seed=python_code_master')) return infoDeviceAvatar1Url;
+  if (url.includes('seed=binary_matrix_ai')) return infoDeviceAvatar2Url;
+  if (url.includes('seed=laptop_geek_pro')) return infoDeviceAvatar3Url;
+  if (url.includes('seed=circuit_board_chip')) return infoDeviceAvatar4Url;
+  return url;
+}
 
 function normalizeProfilePicturesList(rawList?: ProfilePictureItem[]): ProfilePictureItem[] {
   if (!Array.isArray(rawList) || rawList.length === 0) return DEFAULT_PROFILE_PICTURES;
-  return rawList.map((item) =>
-    BUILTIN_KOMBAT_HEAD_MAP[item.id]
-      ? { ...item, url: BUILTIN_KOMBAT_HEAD_MAP[item.id] }
-      : item
-  );
+  return rawList.map((item) => {
+    const builtin = BUILTIN_PROFILE_PIC_MAP[item.id];
+    return builtin
+      ? { ...item, name: builtin.name, url: builtin.url }
+      : item;
+  });
 }
 
 export const DEFAULT_PROFILE_PICTURES: ProfilePictureItem[] = [
-  // Informatika Kombat (4) - kepala hero asli dari game Informatika Kombat
+  // Informatika Kombat (4) - potret hero penuh tanpa kepotong
   { id: 'kombat_1', name: 'Scorpio Kombat', theme: 'Informatika Kombat', url: kombatHeadScorpioUrl, isActive: true },
   { id: 'kombat_2', name: 'Kamen Cyber', theme: 'Informatika Kombat', url: kombatHeadKamenUrl, isActive: true },
   { id: 'kombat_3', name: 'Knight Coder', theme: 'Informatika Kombat', url: kombatHeadKnightUrl, isActive: true },
   { id: 'kombat_4', name: 'Queen Hacker', theme: 'Informatika Kombat', url: kombatHeadQueenUrl, isActive: true },
-  // Game Berkebun (4)
-  { id: 'berkebun_1', name: 'Tani Cerdas', theme: 'Game Berkebun', url: 'https://api.dicebear.com/7.x/bottts/svg?seed=tani_muda_pro', isActive: true },
-  { id: 'berkebun_2', name: 'Kebun Asri', theme: 'Game Berkebun', url: 'https://api.dicebear.com/7.x/bottts/svg?seed=kebun_bunga_asri', isActive: true },
-  { id: 'berkebun_3', name: 'Apel Hijau', theme: 'Game Berkebun', url: 'https://api.dicebear.com/7.x/bottts/svg?seed=pohon_apel_hijau', isActive: true },
-  { id: 'berkebun_4', name: 'Petani Organik', theme: 'Game Berkebun', url: 'https://api.dicebear.com/7.x/bottts/svg?seed=petani_organik', isActive: true },
-  // Game Pergi ke Sekolah (4)
-  { id: 'sekolah_1', name: 'Sepeda Pagi', theme: 'Game Pergi ke Sekolah', url: 'https://api.dicebear.com/7.x/adventurer/svg?seed=sepeda_pagi_ria', isActive: true },
-  { id: 'sekolah_2', name: 'Bus Ceria', theme: 'Game Pergi ke Sekolah', url: 'https://api.dicebear.com/7.x/adventurer/svg?seed=bus_sekolah_kuning', isActive: true },
-  { id: 'sekolah_3', name: 'Ransel Pintar', theme: 'Game Pergi ke Sekolah', url: 'https://api.dicebear.com/7.x/adventurer/svg?seed=ransel_merah_ceria', isActive: true },
-  { id: 'sekolah_4', name: 'Semangat Pagi', theme: 'Game Pergi ke Sekolah', url: 'https://api.dicebear.com/7.x/adventurer/svg?seed=semangat_belajar_pagi', isActive: true },
-  // Informatika (4)
-  { id: 'info_1', name: 'Python Master', theme: 'Informatika', url: 'https://api.dicebear.com/7.x/bottts/svg?seed=python_code_master', isActive: true },
-  { id: 'info_2', name: 'Matrix Binary', theme: 'Informatika', url: 'https://api.dicebear.com/7.x/bottts/svg?seed=binary_matrix_ai', isActive: true },
-  { id: 'info_3', name: 'Laptop Geek', theme: 'Informatika', url: 'https://api.dicebear.com/7.x/bottts/svg?seed=laptop_geek_pro', isActive: true },
-  { id: 'info_4', name: 'Circuit Chip', theme: 'Informatika', url: 'https://api.dicebear.com/7.x/bottts/svg?seed=circuit_board_chip', isActive: true },
+  // Game Berkebun (4) - karakter anime imut dari Game Berkebun
+  { id: 'berkebun_1', name: 'Petani Ceria', theme: 'Game Berkebun', url: berkebunAvatar1Url, isActive: true },
+  { id: 'berkebun_2', name: 'Mbak Sari', theme: 'Game Berkebun', url: berkebunAvatar2Url, isActive: true },
+  { id: 'berkebun_3', name: 'Lira Botani', theme: 'Game Berkebun', url: berkebunAvatar3Url, isActive: true },
+  { id: 'berkebun_4', name: 'Kapten Bima', theme: 'Game Berkebun', url: berkebunAvatar4Url, isActive: true },
+  // Game Pergi ke Sekolah (4) - karakter bos stage imut anime style
+  { id: 'sekolah_1', name: 'Bos Keyboard', theme: 'Game Pergi ke Sekolah', url: sekolahBossAvatar1Url, isActive: true },
+  { id: 'sekolah_2', name: 'Bos CPU Chippy', theme: 'Game Pergi ke Sekolah', url: sekolahBossAvatar2Url, isActive: true },
+  { id: 'sekolah_3', name: 'Bos Kujang', theme: 'Game Pergi ke Sekolah', url: sekolahBossAvatar3Url, isActive: true },
+  { id: 'sekolah_4', name: 'Bos Ikan Karang', theme: 'Game Pergi ke Sekolah', url: sekolahBossAvatar4Url, isActive: true },
+  // Informatika (4) - perangkat komputer modern keren
+  { id: 'info_1', name: 'PC Gaming RGB', theme: 'Informatika', url: infoDeviceAvatar1Url, isActive: true },
+  { id: 'info_2', name: 'Keyboard & Mouse', theme: 'Informatika', url: infoDeviceAvatar2Url, isActive: true },
+  { id: 'info_3', name: 'CPU & GPU Cyber', theme: 'Informatika', url: infoDeviceAvatar3Url, isActive: true },
+  { id: 'info_4', name: 'Laptop & Headset', theme: 'Informatika', url: infoDeviceAvatar4Url, isActive: true },
 ];
 import courseCoverSystemsFlat from './assets/images/course_cover_systems_flat_1795244678070.jpg';
 import courseCoverCodingFlat from './assets/images/course_cover_coding_flat_1795244677820.jpg';
@@ -2997,7 +3043,7 @@ export default function App() {
                 )}
               >
                 {currentStudent?.avatarUrl ? (
-                  <img src={currentStudent.avatarUrl} alt="Avatar" className="w-full h-full object-contain p-0.5" />
+                  <img src={resolveStudentAvatarUrl(currentStudent.avatarUrl)} alt="Avatar" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                 ) : (
                   studentInitials
                 )}
@@ -4018,7 +4064,7 @@ export default function App() {
                         <h4 className="text-xs font-extrabold text-brand dark:text-blue-400 uppercase tracking-wider">{themeName}</h4>
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                           {list.map(pic => {
-                            const isSelected = currentStudent?.avatarUrl === pic.url;
+                            const isSelected = resolveStudentAvatarUrl(currentStudent?.avatarUrl) === pic.url;
                             return (
                               <button
                                 key={pic.id}
@@ -4032,7 +4078,7 @@ export default function App() {
                                 )}
                               >
                                 <div className="w-16 h-16 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-                                  <img src={pic.url} alt={pic.name} className="w-full h-full object-contain p-1" />
+                                  <img src={pic.url} alt={pic.name} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                                 </div>
                                 <span className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate w-full">{pic.name}</span>
                               </button>
@@ -6818,7 +6864,7 @@ export default function App() {
                             : (studentDetail.student.jenisKelamin === 'P' ? "bg-rose-500" : "bg-blue-600")
                         )}>
                           {studentDetail.student.avatarUrl ? (
-                            <img src={studentDetail.student.avatarUrl} alt={studentDetail.student.nama} className="w-full h-full object-contain p-1" />
+                            <img src={resolveStudentAvatarUrl(studentDetail.student.avatarUrl)} alt={studentDetail.student.nama} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                           ) : (
                             studentDetail.student.nama.charAt(0)
                           )}
@@ -8898,7 +8944,7 @@ export default function App() {
                               >
                                 <div className="flex items-center gap-3 min-w-0">
                                   <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
-                                    <img src={pic.url} alt={pic.name} className="w-full h-full object-contain p-0.5" />
+                                    <img src={pic.url} alt={pic.name} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                                   </div>
                                   <div className="min-w-0">
                                     <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{pic.name}</p>
