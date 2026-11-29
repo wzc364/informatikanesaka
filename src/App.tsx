@@ -10076,8 +10076,8 @@ export default function App() {
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: viewMode === 'quiz' ? -16 : 16 }}
                 transition={{ duration: 0.2 }}
-                className="markdown-body bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-8 md:p-10 rounded-2xl shadow-2xs"
-              >
+                 className="markdown-body bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 md:p-10 rounded-2xl shadow-2xs overflow-hidden"
+               >
                 {viewMode === 'material' ? (
                     <>
                       {courseCompleted ? (
@@ -10135,17 +10135,17 @@ export default function App() {
                             remarkPlugins={[remarkGfm]}
                             components={{
                               h1: ({ children }) => (
-                                <h1 className="text-3xl md:text-5xl font-extrabold text-slate-900 dark:text-white mb-6 tracking-tight leading-tight">
+                                <h1 className="text-2xl sm:text-3xl md:text-5xl font-extrabold text-slate-900 dark:text-white mb-4 sm:mb-6 tracking-tight leading-tight">
                                   {children}
                                 </h1>
                               ),
                               h2: ({ children }) => (
-                                <h2 className="text-2xl md:text-3xl font-extrabold text-slate-900 dark:text-white mt-8 mb-4 tracking-tight">
+                                <h2 className="text-xl sm:text-2xl md:text-3xl font-extrabold text-slate-900 dark:text-white mt-6 sm:mt-8 mb-3 sm:mb-4 tracking-tight">
                                   {children}
                                 </h2>
                               ),
                               h3: ({ children }) => (
-                                <h3 className="text-[10px] md:text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mb-4 mt-8">{children}</h3>
+                                <h3 className="text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mb-3 sm:mb-4 mt-6 sm:mt-8">{children}</h3>
                               ),
                               p: ({ node, children }: any) => {
                                 const hasBlockChild = node?.children?.some(
@@ -10153,13 +10153,13 @@ export default function App() {
                                 );
                                 if (hasBlockChild) {
                                   return (
-                                    <div className="text-slate-700 dark:text-slate-300 text-base md:text-lg leading-relaxed mb-6">
+                                    <div className="text-slate-700 dark:text-slate-300 text-sm sm:text-base md:text-lg leading-relaxed mb-4 sm:mb-6">
                                       {children}
                                     </div>
                                   );
                                 }
                                 return (
-                                  <p className="text-slate-700 dark:text-slate-300 text-base md:text-lg leading-relaxed mb-6">
+                                  <p className="text-slate-700 dark:text-slate-300 text-sm sm:text-base md:text-lg leading-relaxed mb-4 sm:mb-6">
                                     {children}
                                   </p>
                                 );
