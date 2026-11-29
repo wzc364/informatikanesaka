@@ -488,9 +488,9 @@ export default function App() {
         let maxTotal = 0;
         
         course.topics.forEach(topic => {
-          const wait = localMaterialConfig.useGlobalTimers ? (localMaterialConfig.defaultTopicTimer || 70) : (localMaterialConfig.topicTimers?.[topic.id] || 0);
+          const wait = localMaterialConfig.useGlobalTimers ? (localMaterialConfig.defaultTopicTimer || 120) : (localMaterialConfig.topicTimers?.[topic.id] || 0);
           const quiz = localMaterialConfig.useGlobalTimers ? (localMaterialConfig.defaultQuizTimer || 60) : (localMaterialConfig.quizTimers?.[topic.id] || 0);
-          const avail = localMaterialConfig.useGlobalTimers ? (localMaterialConfig.defaultQuizAvailableAt || 40) : (localMaterialConfig.quizAvailableAt?.[topic.id] || 0);
+          const avail = localMaterialConfig.useGlobalTimers ? (localMaterialConfig.defaultQuizAvailableAt || 60) : (localMaterialConfig.quizAvailableAt?.[topic.id] || 0);
           
           total += (wait + quiz + avail);
           minTotal += (wait + avail);
@@ -1174,13 +1174,14 @@ export default function App() {
         isGatekeepingEnabled: config.isGatekeepingEnabled ?? true,
         isFullScreen: config.isFullScreen ?? false,
         isScoreVisible: config.isScoreVisible ?? true,
+        maxAttempts: config.maxAttempts ?? 1,
         topicTimers: config.topicTimers ?? {},
         quizTimers: config.quizTimers ?? {},
         quizAvailableAt: config.quizAvailableAt ?? {},
         totalCourseTimer: config.totalCourseTimer ?? 0,
-        defaultTopicTimer: config.defaultTopicTimer ?? 70,
+        defaultTopicTimer: config.defaultTopicTimer ?? 120,
         defaultQuizTimer: config.defaultQuizTimer ?? 60,
-        defaultQuizAvailableAt: config.defaultQuizAvailableAt ?? 40,
+        defaultQuizAvailableAt: config.defaultQuizAvailableAt ?? 60,
         useGlobalTimers: config.useGlobalTimers ?? true
       });
     } else {
@@ -1287,8 +1288,9 @@ export default function App() {
         setQuizTimeRemaining(prev => (prev !== null ? prev - 1 : null));
       }, 1000);
     } else if (viewMode === 'quiz' && quizTimeRemaining === 0 && !isAdmin && !courseCompleted && quizState.selectedOption === null) {
-      // Quiz timer ran out - force advance
-      handleNextTopic(true);
+      // Quiz timer ran out - deduct 1 point for this question and show incorrect state
+      setCurrentScore(prev => Math.max(0, prev - 1));
+      setQuizState(prev => ({ ...prev, selectedOption: -1, isCorrect: false }));
     }
     return () => clearInterval(interval);
   }, [viewMode, quizTimeRemaining, isAdmin, courseCompleted, quizState.selectedOption]);
@@ -4034,10 +4036,15 @@ export default function App() {
 
   if (currentPage === 'course_confirm') {
     const course = activeCourse;
-    const hasCompleted = scopedStudentAssessments.some(a => a.studentId === currentStudent?.id && a.courseId === course.id);
-    const studentAssessment = scopedStudentAssessments.find(a => a.studentId === currentStudent?.id && a.courseId === course.id);
+    const courseConfig = materialConfigs[course.id] || {};
+    const maxAttempts = courseConfig.maxAttempts ?? 1;
+    const studentAssessmentsList = scopedStudentAssessments.filter(a => a.studentId === currentStudent?.id && a.courseId === course.id);
+    const studentAttempts = studentAssessmentsList.length;
+    const hasCompleted = studentAttempts > 0;
+    const studentAssessment = studentAssessmentsList[0];
     const isFullScreen = materialConfigs[course.id]?.isFullScreen || false;
     const isScoreVisible = materialConfigs[course.id]?.isScoreVisible ?? true;
+    const isMaxAttemptsReached = !isAdmin && studentAttempts >= maxAttempts;
 
     return (
       <div className={cn("min-h-screen text-slate-900 dark:text-slate-100 flex flex-col p-4 md:p-8 items-center justify-center overflow-y-auto custom-scrollbar font-sans transition-colors duration-300", currentBgPreset.className)}>
@@ -4094,21 +4101,31 @@ export default function App() {
               </div>
 
               <div className="bg-slate-50 dark:bg-slate-800/80 p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
-                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 block">Status Nilai</span>
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 block">Batas Pengerjaan</span>
                 <span className="font-bold text-sm text-slate-900 dark:text-slate-100 inline-flex items-center gap-1.5">
-                  {isScoreVisible ? <Eye size={14} className="text-brand dark:text-blue-400" /> : <EyeOff size={14} className="text-slate-400" />}
-                  {isScoreVisible ? "Terlihat Saat Belajar" : "Disembunyikan Saat Belajar"}
+                  <Trophy size={14} className="text-amber-500" />
+                  {studentAttempts} / {maxAttempts} Kali
                 </span>
               </div>
             </div>
 
-            {hasCompleted ? (
+            {isMaxAttemptsReached ? (
+              <div className="bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 p-4 rounded-xl flex items-start gap-3">
+                <AlertTriangle size={20} className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                <div>
+                  <h4 className="font-extrabold text-rose-900 dark:text-rose-200 text-sm mb-0.5">Batas Pengerjaan Telah Tercapai</h4>
+                  <p className="text-xs md:text-sm text-rose-800 dark:text-rose-300 leading-relaxed">
+                    Anda telah menyelesaikan materi ini sebanyak <span className="font-extrabold font-mono tabular-nums">{studentAttempts}/{maxAttempts}</span> kali. Anda tidak dapat mengerjakan ulang karena telah mencapai batas maksimal pengerjaan yang ditentukan guru.
+                  </p>
+                </div>
+              </div>
+            ) : hasCompleted ? (
               <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 p-4 rounded-xl flex items-start gap-3">
                 <CheckCircle size={20} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                 <div>
                   <h4 className="font-extrabold text-emerald-900 dark:text-emerald-200 text-sm mb-0.5">Materi Ini Sudah Selesai</h4>
                   <p className="text-xs md:text-sm text-emerald-800 dark:text-emerald-300 leading-relaxed">
-                    Anda telah memperoleh skor <span className="font-extrabold font-mono tabular-nums">{studentAssessment?.score ?? 100}</span>. Anda dapat membuka kembali materi ini kapan saja.
+                    Anda telah memperoleh skor <span className="font-extrabold font-mono tabular-nums">{studentAssessment?.score ?? 100}</span> (Pengerjaan {studentAttempts}/{maxAttempts}). Anda dapat membuka kembali materi ini.
                   </p>
                 </div>
               </div>
@@ -4118,7 +4135,7 @@ export default function App() {
                 <div>
                   <h4 className="font-extrabold text-slate-900 dark:text-slate-100 text-sm mb-0.5">Siap Memulai?</h4>
                   <p className="text-xs md:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                    Pelajari setiap topik secara berurutan dan selesaikan kuis evaluasi pada <span className="font-bold text-brand dark:text-blue-400">{course.title}</span>.
+                    Pelajari setiap topik secara berurutan dan selesaikan kuis evaluasi pada <span className="font-bold text-brand dark:text-blue-400">{course.title}</span> (Batas Pengerjaan: {maxAttempts} kali).
                   </p>
                 </div>
               </div>
@@ -4132,11 +4149,12 @@ export default function App() {
                 Kembali ke Dashboard
               </button>
               <button
+                disabled={isMaxAttemptsReached}
                 onClick={() => {
                   setCurrentPage('course');
                   updateSessionStatus(course.id, 'working').catch(console.error);
                 }}
-                className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-brand hover:bg-brand-hover text-white font-bold transition-colors flex items-center justify-center gap-2 text-xs md:text-sm whitespace-nowrap cursor-pointer"
+                className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-brand hover:bg-brand-hover disabled:opacity-50 disabled:pointer-events-none text-white font-bold transition-colors flex items-center justify-center gap-2 text-xs md:text-sm whitespace-nowrap cursor-pointer"
               >
                 <CheckCircle size={17} />
                 {hasCompleted ? "Buka Materi Kembali" : "Ya, Mulai Pembelajaran"}
@@ -9051,6 +9069,29 @@ export default function App() {
                         </label>
                       </div>
 
+                      <div className="flex items-center justify-between gap-4 p-5 bg-slate-50/90 dark:bg-slate-800/60 rounded-2xl border border-slate-200/80 dark:border-slate-800">
+                        <div>
+                          <h4 className="font-bold text-slate-900 dark:text-white mb-1 flex items-center gap-2">
+                            <Trophy size={18} className="text-amber-500" />
+                            Batas Pengerjaan Materi (Kali)
+                          </h4>
+                          <p className="text-sm text-slate-500 dark:text-slate-400">
+                            Berapa kali maksimal siswa diizinkan menyelesaikan materi ini (Default: 1 kali).
+                          </p>
+                        </div>
+                        <input 
+                          type="number" 
+                          min="1"
+                          max="10"
+                          className="w-24 p-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-bold text-slate-900 dark:text-white text-center tabular-nums focus:ring-2 focus:ring-brand/30 focus:outline-none"
+                          value={localMaterialConfig.maxAttempts ?? 1}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value) || 1;
+                            setLocalMaterialConfig({ ...localMaterialConfig, maxAttempts: val });
+                          }}
+                        />
+                      </div>
+
                       <div>
                         <h4 className="font-bold text-slate-900 dark:text-white mb-4 flex items-center gap-2">
                           <Settings size={18} className="text-slate-500 dark:text-slate-400" />
@@ -9088,7 +9129,7 @@ export default function App() {
                                   type="number" 
                                   min="0"
                                   className="w-full p-2.5 bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 rounded-xl text-sm font-bold text-emerald-950 dark:text-emerald-100 focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 focus:outline-none tabular-nums"
-                                  value={localMaterialConfig.defaultTopicTimer ?? 70}
+                                  value={localMaterialConfig.defaultTopicTimer ?? 120}
                                   onChange={(e) => {
                                     const val = parseInt(e.target.value) || 0;
                                     setLocalMaterialConfig({ ...localMaterialConfig, defaultTopicTimer: val });
@@ -9101,7 +9142,7 @@ export default function App() {
                                   type="number" 
                                   min="0"
                                   className="w-full p-2.5 bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 rounded-xl text-sm font-bold text-emerald-950 dark:text-emerald-100 focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 focus:outline-none tabular-nums"
-                                  value={localMaterialConfig.defaultQuizAvailableAt ?? 40}
+                                  value={localMaterialConfig.defaultQuizAvailableAt ?? 60}
                                   onChange={(e) => {
                                     const val = parseInt(e.target.value) || 0;
                                     setLocalMaterialConfig({ ...localMaterialConfig, defaultQuizAvailableAt: val });
@@ -10337,8 +10378,8 @@ export default function App() {
                                     <Code size={18} />
                                     {(() => {
                                       const config = materialConfigs[activeCourse.id];
-                                      const waitTime = config?.useGlobalTimers ? (config?.defaultTopicTimer || 70) : (config?.topicTimers?.[activeTopicId] || 0);
-                                      const quizAvailableAt = config?.useGlobalTimers ? (config?.defaultQuizAvailableAt || 40) : (config?.quizAvailableAt?.[activeTopicId] || 0);
+                                      const waitTime = config?.useGlobalTimers ? (config?.defaultTopicTimer || 120) : (config?.topicTimers?.[activeTopicId] || 0);
+                                      const quizAvailableAt = config?.useGlobalTimers ? (config?.defaultQuizAvailableAt || 60) : (config?.quizAvailableAt?.[activeTopicId] || 0);
                                       const threshold = waitTime - quizAvailableAt;
                                       
                                       if (topicTimeRemaining !== null && topicTimeRemaining > threshold && threshold >= 0) {
@@ -10566,8 +10607,8 @@ export default function App() {
                   
                   if (!canProceed && !isAdmin) {
                     const config = materialConfigs[activeCourse.id];
-                    const waitTime = config?.useGlobalTimers ? (config?.defaultTopicTimer || 70) : (config?.topicTimers?.[activeTopicId] || 0);
-                    const quizAvailableAt = config?.useGlobalTimers ? (config?.defaultQuizAvailableAt || 40) : (config?.quizAvailableAt?.[activeTopicId] || 0);
+                    const waitTime = config?.useGlobalTimers ? (config?.defaultTopicTimer || 120) : (config?.topicTimers?.[activeTopicId] || 0);
+                    const quizAvailableAt = config?.useGlobalTimers ? (config?.defaultQuizAvailableAt || 60) : (config?.quizAvailableAt?.[activeTopicId] || 0);
                     const threshold = waitTime - quizAvailableAt;
                     const isAvailable = topicTimeRemaining === null || topicTimeRemaining <= Math.max(0, threshold);
 
@@ -10585,8 +10626,8 @@ export default function App() {
                 disabled={
                   (!isAdmin && (materialConfigs[activeCourse.id]?.isGatekeepingEnabled ?? true) && !passedQuizzes[activeTopicId] && (() => {
                     const config = materialConfigs[activeCourse.id];
-                    const waitTime = config?.useGlobalTimers ? (config?.defaultTopicTimer || 70) : (config?.topicTimers?.[activeTopicId] || 0);
-                    const quizAvailableAt = config?.useGlobalTimers ? (config?.defaultQuizAvailableAt || 40) : (config?.quizAvailableAt?.[activeTopicId] || 0);
+                    const waitTime = config?.useGlobalTimers ? (config?.defaultTopicTimer || 120) : (config?.topicTimers?.[activeTopicId] || 0);
+                    const quizAvailableAt = config?.useGlobalTimers ? (config?.defaultQuizAvailableAt || 60) : (config?.quizAvailableAt?.[activeTopicId] || 0);
                     const threshold = waitTime - quizAvailableAt;
                     return topicTimeRemaining !== null && topicTimeRemaining > Math.max(0, threshold);
                   })())
@@ -10597,8 +10638,8 @@ export default function App() {
                   ? (currentIndex === activeCourse.topics.length - 1 ? 'Selesai' : 'Lanjut') 
                   : (() => {
                       const config = materialConfigs[activeCourse.id];
-                      const waitTime = config?.useGlobalTimers ? (config?.defaultTopicTimer || 70) : (config?.topicTimers?.[activeTopicId] || 0);
-                      const quizAvailableAt = config?.useGlobalTimers ? (config?.defaultQuizAvailableAt || 40) : (config?.quizAvailableAt?.[activeTopicId] || 0);
+                      const waitTime = config?.useGlobalTimers ? (config?.defaultTopicTimer || 120) : (config?.topicTimers?.[activeTopicId] || 0);
+                      const quizAvailableAt = config?.useGlobalTimers ? (config?.defaultQuizAvailableAt || 60) : (config?.quizAvailableAt?.[activeTopicId] || 0);
                       const threshold = waitTime - quizAvailableAt;
                       const diff = topicTimeRemaining !== null ? (topicTimeRemaining - threshold) : 0;
                       
