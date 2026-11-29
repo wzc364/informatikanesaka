@@ -28,6 +28,14 @@ import {
   getTodayIsoDate,
   slugifyTermPart,
 } from '../administrasiTypes';
+import {
+  AdministrasiAuthError,
+  AdministrasiDbStatus,
+  AdministrasiMysqlBundle,
+  administrasiBatch,
+  administrasiUpsert,
+  fetchAdministrasiAll,
+} from '../administrasiApi';
 
 export interface ImportAssessmentToNilaiModalProps {
   isOpen: boolean;
@@ -41,6 +49,11 @@ export interface ImportAssessmentToNilaiModalProps {
   assessmentEntries: any[];
   onSuccess?: (message: string, targetSubTab: NilaiSubTab, targetKelas: string) => void;
   onNavigateToNilai?: (targetSubTab: NilaiSubTab, targetKelas: string) => void;
+  administrasiDbStatus?: AdministrasiDbStatus;
+  mysqlAdministrasiData?: AdministrasiMysqlBundle;
+  soalAdminToken?: string | null;
+  onRefreshAdministrasi?: () => Promise<any>;
+  onRequireMysqlAuth?: () => void;
   onFirestoreError?: (
     error: unknown,
     op: 'create' | 'update' | 'delete' | 'list' | 'get' | 'write',
@@ -93,6 +106,11 @@ export default function ImportAssessmentToNilaiModal({
   assessmentEntries,
   onSuccess,
   onNavigateToNilai,
+  administrasiDbStatus,
+  mysqlAdministrasiData,
+  soalAdminToken,
+  onRefreshAdministrasi,
+  onRequireMysqlAuth,
   onFirestoreError,
 }: ImportAssessmentToNilaiModalProps) {
   const [isLoadingTargets, setIsLoadingTargets] = useState(false);
@@ -123,7 +141,9 @@ export default function ImportAssessmentToNilaiModal({
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Load current targets from Firestore when modal opens
+  const useMysql = Boolean(administrasiDbStatus?.connected);
+
+  // Load current targets from MySQL (or Firestore fallback) when modal opens
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
@@ -135,76 +155,108 @@ export default function ImportAssessmentToNilaiModal({
     setNewSumatifAkhirJenis('Sumatif Akhir Semester');
     setIsLoadingTargets(true);
 
-    Promise.all([
-      getDocs(collection(db, 'tujuan_pembelajaran')),
-      getDocs(collection(db, 'nilai_sumatif')),
-      getDocs(collection(db, 'agenda_harian')),
-      getDocs(collection(db, 'nilai_asesmen_harian')),
-    ])
-      .then(([tpSnap, sumSnap, agSnap, ahSnap]) => {
-        if (cancelled) return;
-        const tps = tpSnap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as any) } as TujuanPembelajaranItem))
-          .filter(
-            (t) => (t.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN) === activeTahunPelajaran
-          )
-          .sort((a, b) => (a.kodeTp || '').localeCompare(b.kodeTp || ''));
+    const applyRawData = (
+      rawTps: TujuanPembelajaranItem[],
+      rawSums: NilaiSumatifItem[],
+      rawAgs: AgendaHarianItem[],
+      rawAhs: NilaiAsesmenHarianItem[]
+    ) => {
+      const tps = rawTps
+        .filter(
+          (t) => (t.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN) === activeTahunPelajaran
+        )
+        .sort((a, b) => (a.kodeTp || '').localeCompare(b.kodeTp || ''));
 
-        const sums = sumSnap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as any) } as NilaiSumatifItem))
-          .filter(
-            (s) =>
-              (s.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN) === activeTahunPelajaran &&
-              (s.semester || DEFAULT_SEMESTER) === activeSemester &&
-              s.kelas === kelas
+      const sums = rawSums.filter(
+        (s) =>
+          (s.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN) === activeTahunPelajaran &&
+          (s.semester || DEFAULT_SEMESTER) === activeSemester &&
+          s.kelas === kelas
+      );
+
+      const ags = rawAgs
+        .filter(
+          (a) =>
+            (a.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN) === activeTahunPelajaran &&
+            (a.semester || DEFAULT_SEMESTER) === activeSemester &&
+            a.kelas === kelas &&
+            (a.jenisKegiatan || '').trim().toLowerCase() === 'kbm dan asesmen harian'
+        )
+        .sort((a, b) => (a.tanggal || '').localeCompare(b.tanggal || ''));
+
+      const ahs = rawAhs.filter(
+        (a) =>
+          (a.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN) === activeTahunPelajaran &&
+          (a.semester || DEFAULT_SEMESTER) === activeSemester &&
+          a.kelas === kelas
+      );
+
+      setTpList(tps);
+      setSumatifDocs(sums);
+      setAgendaDocs(ags);
+      setAsesmenHarianDocs(ahs);
+
+      const matchingTp = tps.find(
+        (t) =>
+          doesTpMatchClass(t.kelas, kelas) &&
+          (t.deskripsi.toLowerCase().includes(sourceTitle.toLowerCase()) ||
+            sourceTitle.toLowerCase().includes(t.kodeTp.toLowerCase()))
+      );
+      setNewTpId(matchingTp?.id || tps.find((t) => doesTpMatchClass(t.kelas, kelas))?.id || '');
+    };
+
+    if (useMysql) {
+      fetchAdministrasiAll()
+        .then((res) => {
+          if (cancelled) return;
+          applyRawData(res.tp, res.sumatif, res.agenda, res.asesmenHarian);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          if (mysqlAdministrasiData) {
+            applyRawData(
+              mysqlAdministrasiData.tp,
+              mysqlAdministrasiData.sumatif,
+              mysqlAdministrasiData.agenda,
+              mysqlAdministrasiData.asesmenHarian
+            );
+          } else {
+            setErrorMsg('Gagal memuat daftar tujuan penilaian dari database MySQL.');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingTargets(false);
+        });
+    } else {
+      Promise.all([
+        getDocs(collection(db, 'tujuan_pembelajaran')),
+        getDocs(collection(db, 'nilai_sumatif')),
+        getDocs(collection(db, 'agenda_harian')),
+        getDocs(collection(db, 'nilai_asesmen_harian')),
+      ])
+        .then(([tpSnap, sumSnap, agSnap, ahSnap]) => {
+          if (cancelled) return;
+          applyRawData(
+            tpSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as TujuanPembelajaranItem)),
+            sumSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as NilaiSumatifItem)),
+            agSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as AgendaHarianItem)),
+            ahSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as NilaiAsesmenHarianItem))
           );
-
-        const ags = agSnap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as any) } as AgendaHarianItem))
-          .filter(
-            (a) =>
-              (a.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN) === activeTahunPelajaran &&
-              (a.semester || DEFAULT_SEMESTER) === activeSemester &&
-              a.kelas === kelas &&
-              (a.jenisKegiatan || '').trim().toLowerCase() === 'kbm dan asesmen harian'
-          )
-          .sort((a, b) => (a.tanggal || '').localeCompare(b.tanggal || ''));
-
-        const ahs = ahSnap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as any) } as NilaiAsesmenHarianItem))
-          .filter(
-            (a) =>
-              (a.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN) === activeTahunPelajaran &&
-              (a.semester || DEFAULT_SEMESTER) === activeSemester &&
-              a.kelas === kelas
-          );
-
-        setTpList(tps);
-        setSumatifDocs(sums);
-        setAgendaDocs(ags);
-        setAsesmenHarianDocs(ahs);
-
-        const matchingTp = tps.find(
-          (t) =>
-            doesTpMatchClass(t.kelas, kelas) &&
-            (t.deskripsi.toLowerCase().includes(sourceTitle.toLowerCase()) ||
-              sourceTitle.toLowerCase().includes(t.kodeTp.toLowerCase()))
-        );
-        setNewTpId(matchingTp?.id || tps.find((t) => doesTpMatchClass(t.kelas, kelas))?.id || '');
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        onFirestoreError?.(err, 'list', 'nilai_sumatif');
-        setErrorMsg('Gagal memuat daftar tujuan penilaian dari database.');
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingTargets(false);
-      });
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          onFirestoreError?.(err, 'list', 'nilai_sumatif');
+          setErrorMsg('Gagal memuat daftar tujuan penilaian dari database.');
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingTargets(false);
+        });
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [isOpen, sourceTitle, kelas, activeTahunPelajaran, activeSemester]);
+  }, [isOpen, sourceTitle, kelas, activeTahunPelajaran, activeSemester, useMysql]);
 
   // Build available columns for "sumatif" (including auto-columns from TP flags)
   const existingSumatifOptions = useMemo(() => {
@@ -452,6 +504,12 @@ export default function ImportAssessmentToNilaiModal({
       return;
     }
 
+    if (useMysql && !soalAdminToken) {
+      onRequireMysqlAuth?.();
+      setErrorMsg('Silakan verifikasi passcode admin MySQL terlebih dahulu untuk menyimpan nilai ke nesj8697_digilab.');
+      return;
+    }
+
     setIsSaving(true);
     setErrorMsg(null);
     const nowIso = new Date().toISOString();
@@ -466,25 +524,29 @@ export default function ImportAssessmentToNilaiModal({
               : existingSumatifAkhirOptions.find((s) => s.id === selectedExistingId);
           if (!existingItem) throw new Error('Kolom penilaian tujuan tidak ditemukan.');
 
-          await setDoc(
-            doc(db, 'nilai_sumatif', existingItem.id),
-            {
-              tahunPelajaran: existingItem.tahunPelajaran || activeTahunPelajaran,
-              semester: existingItem.semester || activeSemester,
-              kelas,
-              judul: existingItem.judul,
-              jenis: existingItem.jenis,
-              tanggal: existingItem.tanggal || getTodayIsoDate(),
-              tpId: existingItem.tpId || '',
-              tpKode: existingItem.tpKode || '',
-              bobot: Number(existingItem.bobot) || 1,
-              scores: { ...(existingItem.scores || {}), ...cleanScores },
-              notes: existingItem.notes || {},
-              createdAt: existingItem.createdAt || nowIso,
-              updatedAt: nowIso,
-            },
-            { merge: true }
-          );
+          const payload = {
+            id: existingItem.id,
+            tahunPelajaran: existingItem.tahunPelajaran || activeTahunPelajaran,
+            semester: existingItem.semester || activeSemester,
+            kelas,
+            judul: existingItem.judul,
+            jenis: existingItem.jenis,
+            tanggal: existingItem.tanggal || getTodayIsoDate(),
+            tpId: existingItem.tpId || '',
+            tpKode: existingItem.tpKode || '',
+            bobot: Number(existingItem.bobot) || 1,
+            scores: { ...(existingItem.scores || {}), ...cleanScores },
+            notes: existingItem.notes || {},
+            createdAt: existingItem.createdAt || nowIso,
+            updatedAt: nowIso,
+          };
+
+          if (useMysql) {
+            await administrasiUpsert(soalAdminToken!, 'sumatif', payload, existingItem.id);
+            await onRefreshAdministrasi?.();
+          } else {
+            await setDoc(doc(db, 'nilai_sumatif', existingItem.id), payload, { merge: true });
+          }
 
           const label =
             destKind === 'sumatif'
@@ -495,7 +557,7 @@ export default function ImportAssessmentToNilaiModal({
         } else {
           const jenis =
             destKind === 'sumatif' ? newSumatifJenis : newSumatifAkhirJenis;
-          await addDoc(collection(db, 'nilai_sumatif'), {
+          const payload = {
             tahunPelajaran: activeTahunPelajaran,
             semester: activeSemester,
             kelas,
@@ -509,7 +571,14 @@ export default function ImportAssessmentToNilaiModal({
             notes: {},
             createdAt: nowIso,
             updatedAt: nowIso,
-          });
+          };
+
+          if (useMysql) {
+            await administrasiUpsert(soalAdminToken!, 'sumatif', payload);
+            await onRefreshAdministrasi?.();
+          } else {
+            await addDoc(collection(db, 'nilai_sumatif'), payload);
+          }
 
           const label =
             destKind === 'sumatif'
@@ -527,24 +596,28 @@ export default function ImportAssessmentToNilaiModal({
             (a) => a.agendaId === ag.id || a.id === ag.id
           );
           const docId = savedAh?.id || ag.id;
-          await setDoc(
-            doc(db, 'nilai_asesmen_harian', docId),
-            {
-              agendaId: ag.id,
-              tahunPelajaran: activeTahunPelajaran,
-              semester: activeSemester,
-              kelas,
-              tanggal: ag.tanggal,
-              materi: ag.materi,
-              tpId: ag.tpId || '',
-              tpKode: ag.tpKode || '',
-              scores: { ...(savedAh?.scores || {}), ...cleanScores },
-              notes: savedAh?.notes || {},
-              createdAt: savedAh?.createdAt || nowIso,
-              updatedAt: nowIso,
-            },
-            { merge: true }
-          );
+          const payload = {
+            id: docId,
+            agendaId: ag.id,
+            tahunPelajaran: activeTahunPelajaran,
+            semester: activeSemester,
+            kelas,
+            tanggal: ag.tanggal,
+            materi: ag.materi,
+            tpId: ag.tpId || '',
+            tpKode: ag.tpKode || '',
+            scores: { ...(savedAh?.scores || {}), ...cleanScores },
+            notes: savedAh?.notes || {},
+            createdAt: savedAh?.createdAt || nowIso,
+            updatedAt: nowIso,
+          };
+
+          if (useMysql) {
+            await administrasiUpsert(soalAdminToken!, 'asesmen_harian', payload, docId);
+            await onRefreshAdministrasi?.();
+          } else {
+            await setDoc(doc(db, 'nilai_asesmen_harian', docId), payload, { merge: true });
+          }
 
           onSuccess?.(
             `Nilai berhasil dimasukkan ke Asesmen Harian ("${ag.materi}") Kelas ${kelas}.`,
@@ -554,7 +627,7 @@ export default function ImportAssessmentToNilaiModal({
           onClose();
         } else {
           // Buat agenda "KBM dan Asesmen Harian" baru + nilai_asesmen_harian
-          const agRef = await addDoc(collection(db, 'agenda_harian'), {
+          const agendaPayload = {
             tahunPelajaran: activeTahunPelajaran,
             semester: activeSemester,
             tanggal: newTanggal || getTodayIsoDate(),
@@ -575,22 +648,56 @@ export default function ImportAssessmentToNilaiModal({
             alpaCount: 0,
             createdAt: nowIso,
             updatedAt: nowIso,
-          });
+          };
 
-          await setDoc(doc(db, 'nilai_asesmen_harian', agRef.id), {
-            agendaId: agRef.id,
-            tahunPelajaran: activeTahunPelajaran,
-            semester: activeSemester,
-            kelas,
-            tanggal: newTanggal || getTodayIsoDate(),
-            materi: newTitle.trim(),
-            tpId: linkedTp?.id || '',
-            tpKode: linkedTp?.kodeTp || '',
-            scores: cleanScores,
-            notes: {},
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          });
+          if (useMysql) {
+            const agendaId = `agd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+            await administrasiBatch(soalAdminToken!, [
+              {
+                action: 'upsert',
+                entity: 'agenda',
+                id: agendaId,
+                item: { ...agendaPayload, id: agendaId },
+              },
+              {
+                action: 'upsert',
+                entity: 'asesmen_harian',
+                id: agendaId,
+                item: {
+                  id: agendaId,
+                  agendaId,
+                  tahunPelajaran: activeTahunPelajaran,
+                  semester: activeSemester,
+                  kelas,
+                  tanggal: newTanggal || getTodayIsoDate(),
+                  materi: newTitle.trim(),
+                  tpId: linkedTp?.id || '',
+                  tpKode: linkedTp?.kodeTp || '',
+                  scores: cleanScores,
+                  notes: {},
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                },
+              },
+            ]);
+            await onRefreshAdministrasi?.();
+          } else {
+            const agRef = await addDoc(collection(db, 'agenda_harian'), agendaPayload);
+            await setDoc(doc(db, 'nilai_asesmen_harian', agRef.id), {
+              agendaId: agRef.id,
+              tahunPelajaran: activeTahunPelajaran,
+              semester: activeSemester,
+              kelas,
+              tanggal: newTanggal || getTodayIsoDate(),
+              materi: newTitle.trim(),
+              tpId: linkedTp?.id || '',
+              tpKode: linkedTp?.kodeTp || '',
+              scores: cleanScores,
+              notes: {},
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
 
           onSuccess?.(
             `Agenda & nilai Asesmen Harian "${newTitle.trim()}" berhasil disimpan untuk Kelas ${kelas}.`,
@@ -601,8 +708,15 @@ export default function ImportAssessmentToNilaiModal({
         }
       }
     } catch (err: any) {
-      onFirestoreError?.(err, 'write', destKind === 'asesmen_harian' ? 'nilai_asesmen_harian' : 'nilai_sumatif');
-      setErrorMsg(err?.message || 'Gagal menyimpan nilai ke Kelola Administrasi.');
+      if (err instanceof AdministrasiAuthError) {
+        onRequireMysqlAuth?.();
+        setErrorMsg('Sesi admin MySQL habis atau belum terverifikasi. Masukkan passcode admin.');
+      } else {
+        if (!useMysql) {
+          onFirestoreError?.(err, 'write', destKind === 'asesmen_harian' ? 'nilai_asesmen_harian' : 'nilai_sumatif');
+        }
+        setErrorMsg(err?.message || 'Gagal menyimpan nilai ke Kelola Administrasi.');
+      }
     } finally {
       setIsSaving(false);
     }

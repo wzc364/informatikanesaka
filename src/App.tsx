@@ -122,6 +122,13 @@ import {
   resolveCurrentScheduleStatus,
   slugifyTermPart,
 } from './administrasiTypes';
+import {
+  AdministrasiDbStatus,
+  AdministrasiMysqlBundle,
+  EMPTY_ADMINISTRASI_BUNDLE,
+  fetchAdministrasiAll,
+  fetchAdministrasiHealth,
+} from './administrasiApi';
 import { resolveCourseImageUrl, getPublicFallbackImageUrl } from './courseImageMap';
 import { APP_BACKGROUNDS, getBackgroundPreset } from './backgrounds';
 import { dedupeHighestGameScores, formatScoreTimestamp, getGameScoreStageKey, getScoreTimestampMs, isSoalAssessment, naturalCompareKelas } from './scoreUtils';
@@ -471,6 +478,14 @@ export default function App() {
     return firestoreStudents;
   }, [studentsDbStatus.configured, studentsDbStatus.connected, mysqlStudents, firestoreStudents]);
   const [adminJadwalList, setAdminJadwalList] = useState<JadwalPelajaranItem[]>([]);
+  const [administrasiDbStatus, setAdministrasiDbStatus] = useState<AdministrasiDbStatus>({
+    loading: true,
+    configured: false,
+    connected: false,
+  });
+  const [mysqlAdministrasiData, setMysqlAdministrasiData] = useState<AdministrasiMysqlBundle>(
+    EMPTY_ADMINISTRASI_BUNDLE
+  );
   const [realtimeNow, setRealtimeNow] = useState<Date>(() => new Date());
   const [legacyMaterialConfigs, setLegacyMaterialConfigs] = useState<Record<string, {
     isActive: boolean; 
@@ -799,6 +814,59 @@ export default function App() {
     fetchStudentsFromMysql();
   }, [fetchStudentsFromMysql]);
 
+  const fetchAdministrasiFromMysql = useCallback(async () => {
+    try {
+      const health = await fetchAdministrasiHealth();
+      setAdministrasiDbStatus(health);
+      if (!health.configured || !health.connected) {
+        return { configured: health.configured, connected: false, data: EMPTY_ADMINISTRASI_BUNDLE };
+      }
+      const allData = await fetchAdministrasiAll();
+      const nextBundle: AdministrasiMysqlBundle = {
+        jadwal: allData.jadwal || [],
+        tp: allData.tp || [],
+        agenda: allData.agenda || [],
+        absensi: allData.absensi || [],
+        sumatif: allData.sumatif || [],
+        asesmenHarian: allData.asesmenHarian || [],
+        rapor: allData.rapor || [],
+      };
+      setMysqlAdministrasiData(nextBundle);
+      setAdministrasiDbStatus((prev) => ({
+        ...prev,
+        counts: {
+          jadwal: nextBundle.jadwal.length,
+          tp: nextBundle.tp.length,
+          agenda: nextBundle.agenda.length,
+          absensi: nextBundle.absensi.length,
+          sumatif: nextBundle.sumatif.length,
+          asesmenHarian: nextBundle.asesmenHarian.length,
+          rapor: nextBundle.rapor.length,
+        },
+        error: allData.error || prev.error,
+      }));
+      return { configured: true, connected: true, data: nextBundle };
+    } catch (err: any) {
+      setAdministrasiDbStatus({
+        loading: false,
+        configured: false,
+        connected: false,
+        error: err?.message || 'Gagal menghubungi API MySQL Administrasi Pembelajaran.',
+      });
+      return { configured: false, connected: false, data: EMPTY_ADMINISTRASI_BUNDLE };
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchAdministrasiFromMysql();
+  }, [fetchAdministrasiFromMysql]);
+
+  useEffect(() => {
+    if (isAdmin || currentPage === 'student_dashboard') {
+      fetchAdministrasiFromMysql();
+    }
+  }, [isAdmin, adminTab, currentPage, fetchAdministrasiFromMysql]);
+
   useEffect(() => {
     if (!isAdmin) return;
     fetchStudentsFromMysql();
@@ -884,7 +952,7 @@ export default function App() {
         }
         setStudentsMysqlNotice({
           type: 'success',
-          message: 'Sesi admin MySQL terverifikasi. Silakan lanjutkan penyimpanan atau migrasi data Siswa & Kelas.',
+          message: 'Sesi admin MySQL terverifikasi. Silakan lanjutkan penyimpanan atau migrasi data.',
         });
       }
     } catch (err: any) {
@@ -1778,13 +1846,15 @@ export default function App() {
       });
       unsubscribes.push(unsubNotifications);
 
-      // Jadwal Pelajaran (Admin Realtime Header)
-      const unsubAdminJadwal = onSnapshot(collection(db, 'jadwal_pelajaran'), (snapshot) => {
-        setAdminJadwalList(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() as any })));
-      }, (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'jadwal_pelajaran');
-      });
-      unsubscribes.push(unsubAdminJadwal);
+      // Jadwal Pelajaran (Admin Realtime Header) — Read from MySQL when connected
+      if (!administrasiDbStatus.loading && !administrasiDbStatus.connected) {
+        const unsubAdminJadwal = onSnapshot(collection(db, 'jadwal_pelajaran'), (snapshot) => {
+          setAdminJadwalList(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() as any })));
+        }, (error) => {
+          handleFirestoreError(error, OperationType.LIST, 'jadwal_pelajaran');
+        });
+        unsubscribes.push(unsubAdminJadwal);
+      }
     }
 
     // Student Data
@@ -1814,7 +1884,13 @@ export default function App() {
     return () => {
       unsubscribes.forEach(unsub => unsub());
     };
-  }, [isAdmin, currentStudent]);
+  }, [isAdmin, currentStudent, administrasiDbStatus.loading, administrasiDbStatus.connected]);
+
+  useEffect(() => {
+    if (isAdmin && administrasiDbStatus.connected) {
+      setAdminJadwalList(mysqlAdministrasiData.jadwal);
+    }
+  }, [isAdmin, administrasiDbStatus.connected, mysqlAdministrasiData.jadwal]);
 
   // Real-time listener for Global Ranking (Rangking Global Nilai & Game) when student opens Rangking tab
   useEffect(() => {
@@ -1884,6 +1960,24 @@ export default function App() {
       return;
     }
 
+    if (administrasiDbStatus.connected) {
+      setStudentNilaiSumatif(
+        mysqlAdministrasiData.sumatif.filter(
+          (s) => (s.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN) === activeTahunPelajaran
+        )
+      );
+      setStudentTpList(
+        mysqlAdministrasiData.tp.filter(
+          (t) => (t.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN) === activeTahunPelajaran
+        )
+      );
+      return;
+    }
+
+    if (administrasiDbStatus.loading) {
+      return;
+    }
+
     const qSumatif = query(
       collection(db, 'nilai_sumatif'),
       where('tahunPelajaran', '==', activeTahunPelajaran)
@@ -1920,7 +2014,15 @@ export default function App() {
       unsubSumatif();
       unsubTp();
     };
-  }, [isAdmin, currentStudent?.id, activeTahunPelajaran]);
+  }, [
+    isAdmin,
+    currentStudent?.id,
+    activeTahunPelajaran,
+    administrasiDbStatus.loading,
+    administrasiDbStatus.connected,
+    mysqlAdministrasiData.sumatif,
+    mysqlAdministrasiData.tp,
+  ]);
 
   // Listen for remote admin force-logout, force-to-dashboard, and force-fullscreen when a student is logged in
   useEffect(() => {
@@ -8220,6 +8322,14 @@ export default function App() {
                     onSuccess={(message, targetSubTab, targetKelas) => {
                       setAssessmentBannerNotice({ message, targetSubTab, targetKelas });
                     }}
+                    administrasiDbStatus={administrasiDbStatus}
+                    mysqlAdministrasiData={mysqlAdministrasiData}
+                    soalAdminToken={soalAdminToken}
+                    onRefreshAdministrasi={fetchAdministrasiFromMysql}
+                    onRequireMysqlAuth={() => {
+                      setStudentsAuthPasscodeError(null);
+                      setIsStudentsAuthModalOpen(true);
+                    }}
                     onFirestoreError={(err, op, path) => {
                       const opEnum =
                         op === 'create'
@@ -9321,6 +9431,14 @@ export default function App() {
                 navigationRequest={administrasiNavRequest}
                 onNavigateTab={(tab) => setAdminTab(tab)}
                 onOpenStudentDetail={(student) => setStudentDetail({ student, score: getStudentScore(student.id) })}
+                administrasiDbStatus={administrasiDbStatus}
+                mysqlAdministrasiData={mysqlAdministrasiData}
+                soalAdminToken={soalAdminToken}
+                onRefreshAdministrasi={fetchAdministrasiFromMysql}
+                onRequireMysqlAuth={() => {
+                  setStudentsAuthPasscodeError(null);
+                  setIsStudentsAuthModalOpen(true);
+                }}
                 onFirestoreError={(err, op, path) => {
                   const opEnum =
                     op === 'create'
@@ -9355,6 +9473,7 @@ export default function App() {
                 soalAdminToken={soalAdminToken}
                 onSetSoalAdminToken={setSoalAdminToken}
                 onRefreshSoal={fetchSoalFromMysql}
+                mysqlTpList={administrasiDbStatus.connected ? mysqlAdministrasiData.tp : undefined}
                 onPreviewSet={(set) => {
                   setActiveSoalSetId(set.id);
                   sessionStorage.setItem('activeSoalSetId', set.id);

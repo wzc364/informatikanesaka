@@ -1,0 +1,1136 @@
+import crypto from 'crypto';
+import {
+  callPhpBridge,
+  formatDbError,
+  getMysqlConfig,
+  getPool,
+  isMysqlConfigured,
+  isPhpBridgeConfigured,
+  verifyAdminToken,
+} from './soalMysql.mjs';
+
+const DEFAULT_TA = '2025/2026';
+const DEFAULT_SEMESTER = 'Ganjil';
+
+let administrasiSchemaReady = false;
+let administrasiSchemaPromise = null;
+
+function generateRecordId(prefix = 'adm') {
+  return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function safeJsonParse(raw, fallback) {
+  if (raw && typeof raw === 'object') return raw;
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function normalizeTa(val) {
+  const s = String(val || '').trim();
+  return s || DEFAULT_TA;
+}
+
+function normalizeSemester(val) {
+  return String(val || '').trim() === 'Genap' ? 'Genap' : DEFAULT_SEMESTER;
+}
+
+function toInt(val, fallback = 0) {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.round(n) : fallback;
+}
+
+function toNum(val, fallback = 0) {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function toBoolFlag(val) {
+  return val === true || val === 1 || val === '1' || val === 'true' ? 1 : 0;
+}
+
+const ENTITY_CONFIG = {
+  jadwal: { table: 'jadwal_pelajaran', prefix: 'jdw' },
+  tp: { table: 'tujuan_pembelajaran', prefix: 'tp' },
+  agenda: { table: 'agenda_harian', prefix: 'agd' },
+  absensi: { table: 'absensi_siswa', prefix: 'abs' },
+  sumatif: { table: 'nilai_sumatif', prefix: 'sum' },
+  asesmen_harian: { table: 'nilai_asesmen_harian', prefix: 'ah' },
+  rapor: { table: 'nilai_rapor', prefix: 'rpr' },
+};
+
+function mapJadwalRow(row) {
+  return {
+    id: String(row.id),
+    tahunPelajaran: normalizeTa(row.tahun_pelajaran),
+    semester: normalizeSemester(row.semester),
+    kelas: String(row.kelas || ''),
+    hari: String(row.hari || 'Senin'),
+    jamKe: String(row.jam_ke || '1'),
+    waktuMulai: String(row.waktu_mulai || ''),
+    waktuSelesai: String(row.waktu_selesai || ''),
+    mataPelajaran: String(row.mata_pelajaran || ''),
+    ...(row.topik ? { topik: String(row.topik) } : {}),
+    ...(row.guru ? { guru: String(row.guru) } : {}),
+    ...(row.ruang ? { ruang: String(row.ruang) } : {}),
+    isBreak: Boolean(Number(row.is_break)),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+function mapTpRow(row) {
+  return {
+    id: String(row.id),
+    tahunPelajaran: normalizeTa(row.tahun_pelajaran),
+    kodeTp: String(row.kode_tp || ''),
+    kelas: String(row.kelas || ''),
+    elemen: String(row.elemen || ''),
+    materiId: String(row.materi_id || ''),
+    deskripsi: String(row.deskripsi || ''),
+    indikator: String(row.indikator || ''),
+    kkm: toInt(row.kkm, 75),
+    isSumatif: Boolean(Number(row.is_sumatif)),
+    isPraktikum: Boolean(Number(row.is_praktikum)),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+function mapAgendaRow(row) {
+  return {
+    id: String(row.id),
+    tahunPelajaran: normalizeTa(row.tahun_pelajaran),
+    semester: normalizeSemester(row.semester),
+    tanggal: String(row.tanggal || ''),
+    kelas: String(row.kelas || ''),
+    pertemuanKe: String(row.pertemuan_ke || ''),
+    jadwalId: String(row.jadwal_id || ''),
+    hari: String(row.hari || ''),
+    jamKe: String(row.jam_ke || ''),
+    waktuMulai: String(row.waktu_mulai || ''),
+    waktuSelesai: String(row.waktu_selesai || ''),
+    mataPelajaran: String(row.mata_pelajaran || ''),
+    jenisKegiatan: String(row.jenis_kegiatan || ''),
+    ...(row.attendance_mode ? { attendanceMode: String(row.attendance_mode) } : {}),
+    tpId: String(row.tp_id || ''),
+    tpKode: String(row.tp_kode || ''),
+    materi: String(row.materi || ''),
+    kegiatan: String(row.kegiatan || ''),
+    catatan: String(row.catatan || ''),
+    hadirCount: toInt(row.hadir_count, 0),
+    sakitCount: toInt(row.sakit_count, 0),
+    izinCount: toInt(row.izin_count, 0),
+    alpaCount: toInt(row.alpa_count, 0),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+function mapAbsensiRow(row) {
+  return {
+    id: String(row.id),
+    tahunPelajaran: normalizeTa(row.tahun_pelajaran),
+    semester: normalizeSemester(row.semester),
+    tanggal: String(row.tanggal || ''),
+    kelas: String(row.kelas || ''),
+    agendaId: String(row.agenda_id || ''),
+    pertemuanKe: String(row.pertemuan_ke || ''),
+    jamKe: String(row.jam_ke || ''),
+    materi: String(row.materi || ''),
+    entries: safeJsonParse(row.entries_json, {}),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+function mapSumatifRow(row) {
+  return {
+    id: String(row.id),
+    tahunPelajaran: normalizeTa(row.tahun_pelajaran),
+    semester: normalizeSemester(row.semester),
+    kelas: String(row.kelas || ''),
+    judul: String(row.judul || ''),
+    jenis: String(row.jenis || 'Sumatif Lingkup Materi'),
+    tanggal: String(row.tanggal || ''),
+    tpId: String(row.tp_id || ''),
+    tpKode: String(row.tp_kode || ''),
+    bobot: toNum(row.bobot, 1) || 1,
+    scores: safeJsonParse(row.scores_json, {}),
+    notes: safeJsonParse(row.notes_json, {}),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+function mapAsesmenHarianRow(row) {
+  return {
+    id: String(row.id),
+    agendaId: String(row.agenda_id || row.id),
+    tahunPelajaran: normalizeTa(row.tahun_pelajaran),
+    semester: normalizeSemester(row.semester),
+    kelas: String(row.kelas || ''),
+    tanggal: String(row.tanggal || ''),
+    materi: String(row.materi || ''),
+    tpId: String(row.tp_id || ''),
+    tpKode: String(row.tp_kode || ''),
+    scores: safeJsonParse(row.scores_json, {}),
+    notes: safeJsonParse(row.notes_json, {}),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+function mapRaporRow(row) {
+  return {
+    id: String(row.id),
+    tahunPelajaran: normalizeTa(row.tahun_pelajaran),
+    semester: normalizeSemester(row.semester),
+    studentId: String(row.student_id || ''),
+    studentNis: String(row.student_nis || ''),
+    studentName: String(row.student_name || ''),
+    kelas: String(row.kelas || ''),
+    nilaiFormatif: toNum(row.nilai_formatif, 0),
+    nilaiSumatif: toNum(row.nilai_sumatif, 0),
+    nilaiProyek: toNum(row.nilai_proyek, 0),
+    nilaiSumatifTp: row.nilai_sumatif_tp !== null && row.nilai_sumatif_tp !== undefined ? toNum(row.nilai_sumatif_tp, 0) : toNum(row.nilai_sumatif, 0),
+    nilaiPraktikumTp: row.nilai_praktikum_tp !== null && row.nilai_praktikum_tp !== undefined ? toNum(row.nilai_praktikum_tp, 0) : toNum(row.nilai_proyek, 0),
+    nilaiSumatifAkhir: row.nilai_sumatif_akhir !== null && row.nilai_sumatif_akhir !== undefined ? toNum(row.nilai_sumatif_akhir, 0) : 0,
+    nilaiAkhir: toNum(row.nilai_akhir, 0),
+    predikat: String(row.predikat || 'D'),
+    capaianKompetensi: String(row.capaian_kompetensi || ''),
+    catatanGuru: String(row.catatan_guru || ''),
+    isFinalized: Boolean(Number(row.is_finalized)),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+const ENTITY_MAPPER = {
+  jadwal: mapJadwalRow,
+  tp: mapTpRow,
+  agenda: mapAgendaRow,
+  absensi: mapAbsensiRow,
+  sumatif: mapSumatifRow,
+  asesmen_harian: mapAsesmenHarianRow,
+  rapor: mapRaporRow,
+};
+
+export async function ensureAdministrasiSchema() {
+  if (administrasiSchemaReady) return getPool();
+  if (administrasiSchemaPromise) return administrasiSchemaPromise;
+
+  administrasiSchemaPromise = (async () => {
+    const activePool = getPool();
+
+    await activePool.execute(`
+      CREATE TABLE IF NOT EXISTS \`jadwal_pelajaran\` (
+        \`id\` VARCHAR(120) NOT NULL,
+        \`tahun_pelajaran\` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+        \`semester\` VARCHAR(16) NOT NULL DEFAULT 'Ganjil',
+        \`kelas\` VARCHAR(100) NOT NULL,
+        \`hari\` VARCHAR(16) NOT NULL,
+        \`jam_ke\` VARCHAR(32) NOT NULL,
+        \`waktu_mulai\` VARCHAR(16) NOT NULL DEFAULT '',
+        \`waktu_selesai\` VARCHAR(16) NOT NULL DEFAULT '',
+        \`mata_pelajaran\` VARCHAR(255) NOT NULL,
+        \`topik\` VARCHAR(255) NULL,
+        \`guru\` VARCHAR(255) NULL,
+        \`ruang\` VARCHAR(100) NULL,
+        \`is_break\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`created_at\` VARCHAR(40) NOT NULL,
+        \`updated_at\` VARCHAR(40) NOT NULL,
+        PRIMARY KEY (\`id\`),
+        INDEX \`idx_jadwal_ta_sem_kelas\` (\`tahun_pelajaran\`, \`semester\`, \`kelas\`),
+        INDEX \`idx_jadwal_hari\` (\`hari\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await activePool.execute(`
+      CREATE TABLE IF NOT EXISTS \`tujuan_pembelajaran\` (
+        \`id\` VARCHAR(120) NOT NULL,
+        \`tahun_pelajaran\` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+        \`kode_tp\` VARCHAR(64) NOT NULL,
+        \`kelas\` VARCHAR(100) NOT NULL,
+        \`elemen\` VARCHAR(255) NOT NULL,
+        \`materi_id\` VARCHAR(120) NULL,
+        \`deskripsi\` LONGTEXT NOT NULL,
+        \`indikator\` LONGTEXT NULL,
+        \`kkm\` INT NOT NULL DEFAULT 75,
+        \`is_sumatif\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`is_praktikum\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`created_at\` VARCHAR(40) NOT NULL,
+        \`updated_at\` VARCHAR(40) NOT NULL,
+        PRIMARY KEY (\`id\`),
+        INDEX \`idx_tp_ta_kode\` (\`tahun_pelajaran\`, \`kode_tp\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await activePool.execute(`
+      CREATE TABLE IF NOT EXISTS \`agenda_harian\` (
+        \`id\` VARCHAR(120) NOT NULL,
+        \`tahun_pelajaran\` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+        \`semester\` VARCHAR(16) NOT NULL DEFAULT 'Ganjil',
+        \`tanggal\` VARCHAR(20) NOT NULL,
+        \`kelas\` VARCHAR(100) NOT NULL DEFAULT '',
+        \`pertemuan_ke\` VARCHAR(32) NOT NULL DEFAULT '1',
+        \`jadwal_id\` VARCHAR(120) NULL,
+        \`hari\` VARCHAR(24) NULL,
+        \`jam_ke\` VARCHAR(32) NULL,
+        \`waktu_mulai\` VARCHAR(16) NULL,
+        \`waktu_selesai\` VARCHAR(16) NULL,
+        \`mata_pelajaran\` VARCHAR(255) NULL,
+        \`jenis_kegiatan\` VARCHAR(100) NULL,
+        \`attendance_mode\` VARCHAR(32) NULL,
+        \`tp_id\` VARCHAR(120) NULL,
+        \`tp_kode\` VARCHAR(64) NULL,
+        \`materi\` LONGTEXT NOT NULL,
+        \`kegiatan\` LONGTEXT NOT NULL,
+        \`catatan\` LONGTEXT NULL,
+        \`hadir_count\` INT NOT NULL DEFAULT 0,
+        \`sakit_count\` INT NOT NULL DEFAULT 0,
+        \`izin_count\` INT NOT NULL DEFAULT 0,
+        \`alpa_count\` INT NOT NULL DEFAULT 0,
+        \`created_at\` VARCHAR(40) NOT NULL,
+        \`updated_at\` VARCHAR(40) NOT NULL,
+        PRIMARY KEY (\`id\`),
+        INDEX \`idx_agenda_ta_sem_tgl_kls\` (\`tahun_pelajaran\`, \`semester\`, \`tanggal\`, \`kelas\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await activePool.execute(`
+      CREATE TABLE IF NOT EXISTS \`absensi_siswa\` (
+        \`id\` VARCHAR(180) NOT NULL,
+        \`tahun_pelajaran\` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+        \`semester\` VARCHAR(16) NOT NULL DEFAULT 'Ganjil',
+        \`tanggal\` VARCHAR(20) NOT NULL,
+        \`kelas\` VARCHAR(100) NOT NULL,
+        \`agenda_id\` VARCHAR(120) NULL,
+        \`pertemuan_ke\` VARCHAR(32) NULL,
+        \`jam_ke\` VARCHAR(32) NULL,
+        \`materi\` LONGTEXT NULL,
+        \`entries_json\` LONGTEXT NOT NULL,
+        \`updated_at\` VARCHAR(40) NOT NULL,
+        PRIMARY KEY (\`id\`),
+        INDEX \`idx_absensi_agenda\` (\`agenda_id\`),
+        INDEX \`idx_absensi_ta_sem_tgl_kls\` (\`tahun_pelajaran\`, \`semester\`, \`tanggal\`, \`kelas\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await activePool.execute(`
+      CREATE TABLE IF NOT EXISTS \`nilai_sumatif\` (
+        \`id\` VARCHAR(180) NOT NULL,
+        \`tahun_pelajaran\` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+        \`semester\` VARCHAR(16) NOT NULL DEFAULT 'Ganjil',
+        \`kelas\` VARCHAR(100) NOT NULL,
+        \`judul\` VARCHAR(255) NOT NULL,
+        \`jenis\` VARCHAR(64) NOT NULL,
+        \`tanggal\` VARCHAR(20) NOT NULL,
+        \`tp_id\` VARCHAR(120) NULL,
+        \`tp_kode\` VARCHAR(64) NULL,
+        \`bobot\` DOUBLE NOT NULL DEFAULT 1,
+        \`scores_json\` LONGTEXT NOT NULL,
+        \`notes_json\` LONGTEXT NULL,
+        \`created_at\` VARCHAR(40) NOT NULL,
+        \`updated_at\` VARCHAR(40) NOT NULL,
+        PRIMARY KEY (\`id\`),
+        INDEX \`idx_sumatif_ta_sem_kls\` (\`tahun_pelajaran\`, \`semester\`, \`kelas\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await activePool.execute(`
+      CREATE TABLE IF NOT EXISTS \`nilai_asesmen_harian\` (
+        \`id\` VARCHAR(180) NOT NULL,
+        \`agenda_id\` VARCHAR(120) NOT NULL,
+        \`tahun_pelajaran\` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+        \`semester\` VARCHAR(16) NOT NULL DEFAULT 'Ganjil',
+        \`kelas\` VARCHAR(100) NOT NULL,
+        \`tanggal\` VARCHAR(20) NOT NULL,
+        \`materi\` LONGTEXT NOT NULL,
+        \`tp_id\` VARCHAR(120) NULL,
+        \`tp_kode\` VARCHAR(64) NULL,
+        \`scores_json\` LONGTEXT NOT NULL,
+        \`notes_json\` LONGTEXT NULL,
+        \`created_at\` VARCHAR(40) NOT NULL,
+        \`updated_at\` VARCHAR(40) NOT NULL,
+        PRIMARY KEY (\`id\`),
+        INDEX \`idx_ah_agenda\` (\`agenda_id\`),
+        INDEX \`idx_ah_ta_sem_kls\` (\`tahun_pelajaran\`, \`semester\`, \`kelas\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await activePool.execute(`
+      CREATE TABLE IF NOT EXISTS \`nilai_rapor\` (
+        \`id\` VARCHAR(180) NOT NULL,
+        \`tahun_pelajaran\` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+        \`semester\` VARCHAR(16) NOT NULL DEFAULT 'Ganjil',
+        \`student_id\` VARCHAR(120) NOT NULL,
+        \`student_nis\` VARCHAR(64) NOT NULL DEFAULT '',
+        \`student_name\` VARCHAR(255) NOT NULL,
+        \`kelas\` VARCHAR(100) NOT NULL,
+        \`nilai_formatif\` DOUBLE NOT NULL DEFAULT 0,
+        \`nilai_sumatif\` DOUBLE NOT NULL DEFAULT 0,
+        \`nilai_proyek\` DOUBLE NOT NULL DEFAULT 0,
+        \`nilai_sumatif_tp\` DOUBLE NULL,
+        \`nilai_praktikum_tp\` DOUBLE NULL,
+        \`nilai_sumatif_akhir\` DOUBLE NULL,
+        \`nilai_akhir\` DOUBLE NOT NULL DEFAULT 0,
+        \`predikat\` VARCHAR(4) NOT NULL DEFAULT 'D',
+        \`capaian_kompetensi\` LONGTEXT NOT NULL,
+        \`catatan_guru\` LONGTEXT NULL,
+        \`is_finalized\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`updated_at\` VARCHAR(40) NOT NULL,
+        PRIMARY KEY (\`id\`),
+        INDEX \`idx_rapor_ta_sem_kls\` (\`tahun_pelajaran\`, \`semester\`, \`kelas\`),
+        INDEX \`idx_rapor_student\` (\`student_id\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    administrasiSchemaReady = true;
+    return activePool;
+  })().catch((err) => {
+    administrasiSchemaPromise = null;
+    throw err;
+  });
+
+  return administrasiSchemaPromise;
+}
+
+async function upsertSingleEntityInConn(conn, entity, rawItem, explicitId, now) {
+  const cfg = ENTITY_CONFIG[entity];
+  if (!cfg) {
+    throw new Error(`Entitas administrasi tidak dikenal: ${entity}`);
+  }
+  const id = String(explicitId || rawItem?.id || '').trim() || generateRecordId(cfg.prefix);
+  const [existingRows] = await conn.execute(
+    `SELECT * FROM \`${cfg.table}\` WHERE id = ? LIMIT 1`,
+    [id]
+  );
+  const existing = Array.isArray(existingRows) && existingRows.length > 0
+    ? ENTITY_MAPPER[entity](existingRows[0])
+    : {};
+  const merged = { ...existing, ...(rawItem || {}), id };
+  const createdAt = String(merged.createdAt || existing.createdAt || now);
+  const updatedAt = String(merged.updatedAt || now);
+
+  if (entity === 'jadwal') {
+    await conn.execute(
+      `INSERT INTO jadwal_pelajaran (
+        id, tahun_pelajaran, semester, kelas, hari, jam_ke, waktu_mulai, waktu_selesai,
+        mata_pelajaran, topik, guru, ruang, is_break, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        tahun_pelajaran = VALUES(tahun_pelajaran),
+        semester = VALUES(semester),
+        kelas = VALUES(kelas),
+        hari = VALUES(hari),
+        jam_ke = VALUES(jam_ke),
+        waktu_mulai = VALUES(waktu_mulai),
+        waktu_selesai = VALUES(waktu_selesai),
+        mata_pelajaran = VALUES(mata_pelajaran),
+        topik = VALUES(topik),
+        guru = VALUES(guru),
+        ruang = VALUES(ruang),
+        is_break = VALUES(is_break),
+        updated_at = VALUES(updated_at)`,
+      [
+        id,
+        normalizeTa(merged.tahunPelajaran),
+        normalizeSemester(merged.semester),
+        String(merged.kelas || ''),
+        String(merged.hari || 'Senin'),
+        String(merged.jamKe || '1'),
+        String(merged.waktuMulai || ''),
+        String(merged.waktuSelesai || ''),
+        String(merged.mataPelajaran || ''),
+        merged.topik ? String(merged.topik) : null,
+        merged.guru ? String(merged.guru) : null,
+        merged.ruang ? String(merged.ruang) : null,
+        toBoolFlag(merged.isBreak),
+        createdAt,
+        updatedAt,
+      ]
+    );
+  } else if (entity === 'tp') {
+    await conn.execute(
+      `INSERT INTO tujuan_pembelajaran (
+        id, tahun_pelajaran, kode_tp, kelas, elemen, materi_id, deskripsi, indikator,
+        kkm, is_sumatif, is_praktikum, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        tahun_pelajaran = VALUES(tahun_pelajaran),
+        kode_tp = VALUES(kode_tp),
+        kelas = VALUES(kelas),
+        elemen = VALUES(elemen),
+        materi_id = VALUES(materi_id),
+        deskripsi = VALUES(deskripsi),
+        indikator = VALUES(indikator),
+        kkm = VALUES(kkm),
+        is_sumatif = VALUES(is_sumatif),
+        is_praktikum = VALUES(is_praktikum),
+        updated_at = VALUES(updated_at)`,
+      [
+        id,
+        normalizeTa(merged.tahunPelajaran),
+        String(merged.kodeTp || ''),
+        String(merged.kelas || ''),
+        String(merged.elemen || ''),
+        String(merged.materiId || ''),
+        String(merged.deskripsi || ''),
+        String(merged.indikator || ''),
+        toInt(merged.kkm, 75),
+        toBoolFlag(merged.isSumatif),
+        toBoolFlag(merged.isPraktikum),
+        createdAt,
+        updatedAt,
+      ]
+    );
+  } else if (entity === 'agenda') {
+    await conn.execute(
+      `INSERT INTO agenda_harian (
+        id, tahun_pelajaran, semester, tanggal, kelas, pertemuan_ke, jadwal_id, hari, jam_ke,
+        waktu_mulai, waktu_selesai, mata_pelajaran, jenis_kegiatan, attendance_mode, tp_id, tp_kode,
+        materi, kegiatan, catatan, hadir_count, sakit_count, izin_count, alpa_count, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        tahun_pelajaran = VALUES(tahun_pelajaran),
+        semester = VALUES(semester),
+        tanggal = VALUES(tanggal),
+        kelas = VALUES(kelas),
+        pertemuan_ke = VALUES(pertemuan_ke),
+        jadwal_id = VALUES(jadwal_id),
+        hari = VALUES(hari),
+        jam_ke = VALUES(jam_ke),
+        waktu_mulai = VALUES(waktu_mulai),
+        waktu_selesai = VALUES(waktu_selesai),
+        mata_pelajaran = VALUES(mata_pelajaran),
+        jenis_kegiatan = VALUES(jenis_kegiatan),
+        attendance_mode = VALUES(attendance_mode),
+        tp_id = VALUES(tp_id),
+        tp_kode = VALUES(tp_kode),
+        materi = VALUES(materi),
+        kegiatan = VALUES(kegiatan),
+        catatan = VALUES(catatan),
+        hadir_count = VALUES(hadir_count),
+        sakit_count = VALUES(sakit_count),
+        izin_count = VALUES(izin_count),
+        alpa_count = VALUES(alpa_count),
+        updated_at = VALUES(updated_at)`,
+      [
+        id,
+        normalizeTa(merged.tahunPelajaran),
+        normalizeSemester(merged.semester),
+        String(merged.tanggal || ''),
+        String(merged.kelas || ''),
+        String(merged.pertemuanKe || ''),
+        String(merged.jadwalId || ''),
+        String(merged.hari || ''),
+        String(merged.jamKe || ''),
+        String(merged.waktuMulai || ''),
+        String(merged.waktuSelesai || ''),
+        String(merged.mataPelajaran || ''),
+        String(merged.jenisKegiatan || ''),
+        merged.attendanceMode ? String(merged.attendanceMode) : null,
+        String(merged.tpId || ''),
+        String(merged.tpKode || ''),
+        String(merged.materi || ''),
+        String(merged.kegiatan || ''),
+        String(merged.catatan || ''),
+        toInt(merged.hadirCount, 0),
+        toInt(merged.sakitCount, 0),
+        toInt(merged.izinCount, 0),
+        toInt(merged.alpaCount, 0),
+        createdAt,
+        updatedAt,
+      ]
+    );
+  } else if (entity === 'absensi') {
+    const entriesJson = JSON.stringify(
+      merged.entries && typeof merged.entries === 'object' ? merged.entries : {}
+    );
+    await conn.execute(
+      `INSERT INTO absensi_siswa (
+        id, tahun_pelajaran, semester, tanggal, kelas, agenda_id, pertemuan_ke, jam_ke, materi,
+        entries_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        tahun_pelajaran = VALUES(tahun_pelajaran),
+        semester = VALUES(semester),
+        tanggal = VALUES(tanggal),
+        kelas = VALUES(kelas),
+        agenda_id = VALUES(agenda_id),
+        pertemuan_ke = VALUES(pertemuan_ke),
+        jam_ke = VALUES(jam_ke),
+        materi = VALUES(materi),
+        entries_json = VALUES(entries_json),
+        updated_at = VALUES(updated_at)`,
+      [
+        id,
+        normalizeTa(merged.tahunPelajaran),
+        normalizeSemester(merged.semester),
+        String(merged.tanggal || ''),
+        String(merged.kelas || ''),
+        String(merged.agendaId || ''),
+        String(merged.pertemuanKe || ''),
+        String(merged.jamKe || ''),
+        String(merged.materi || ''),
+        entriesJson,
+        updatedAt,
+      ]
+    );
+  } else if (entity === 'sumatif') {
+    const scoresJson = JSON.stringify(
+      merged.scores && typeof merged.scores === 'object' ? merged.scores : {}
+    );
+    const notesJson = JSON.stringify(
+      merged.notes && typeof merged.notes === 'object' ? merged.notes : {}
+    );
+    await conn.execute(
+      `INSERT INTO nilai_sumatif (
+        id, tahun_pelajaran, semester, kelas, judul, jenis, tanggal, tp_id, tp_kode, bobot,
+        scores_json, notes_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        tahun_pelajaran = VALUES(tahun_pelajaran),
+        semester = VALUES(semester),
+        kelas = VALUES(kelas),
+        judul = VALUES(judul),
+        jenis = VALUES(jenis),
+        tanggal = VALUES(tanggal),
+        tp_id = VALUES(tp_id),
+        tp_kode = VALUES(tp_kode),
+        bobot = VALUES(bobot),
+        scores_json = VALUES(scores_json),
+        notes_json = VALUES(notes_json),
+        updated_at = VALUES(updated_at)`,
+      [
+        id,
+        normalizeTa(merged.tahunPelajaran),
+        normalizeSemester(merged.semester),
+        String(merged.kelas || ''),
+        String(merged.judul || ''),
+        String(merged.jenis || 'Sumatif Lingkup Materi'),
+        String(merged.tanggal || ''),
+        String(merged.tpId || ''),
+        String(merged.tpKode || ''),
+        toNum(merged.bobot, 1) || 1,
+        scoresJson,
+        notesJson,
+        createdAt,
+        updatedAt,
+      ]
+    );
+  } else if (entity === 'asesmen_harian') {
+    const scoresJson = JSON.stringify(
+      merged.scores && typeof merged.scores === 'object' ? merged.scores : {}
+    );
+    const notesJson = JSON.stringify(
+      merged.notes && typeof merged.notes === 'object' ? merged.notes : {}
+    );
+    await conn.execute(
+      `INSERT INTO nilai_asesmen_harian (
+        id, agenda_id, tahun_pelajaran, semester, kelas, tanggal, materi, tp_id, tp_kode,
+        scores_json, notes_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        agenda_id = VALUES(agenda_id),
+        tahun_pelajaran = VALUES(tahun_pelajaran),
+        semester = VALUES(semester),
+        kelas = VALUES(kelas),
+        tanggal = VALUES(tanggal),
+        materi = VALUES(materi),
+        tp_id = VALUES(tp_id),
+        tp_kode = VALUES(tp_kode),
+        scores_json = VALUES(scores_json),
+        notes_json = VALUES(notes_json),
+        updated_at = VALUES(updated_at)`,
+      [
+        id,
+        String(merged.agendaId || id),
+        normalizeTa(merged.tahunPelajaran),
+        normalizeSemester(merged.semester),
+        String(merged.kelas || ''),
+        String(merged.tanggal || ''),
+        String(merged.materi || ''),
+        String(merged.tpId || ''),
+        String(merged.tpKode || ''),
+        scoresJson,
+        notesJson,
+        createdAt,
+        updatedAt,
+      ]
+    );
+  } else if (entity === 'rapor') {
+    await conn.execute(
+      `INSERT INTO nilai_rapor (
+        id, tahun_pelajaran, semester, student_id, student_nis, student_name, kelas,
+        nilai_formatif, nilai_sumatif, nilai_proyek, nilai_sumatif_tp, nilai_praktikum_tp,
+        nilai_sumatif_akhir, nilai_akhir, predikat, capaian_kompetensi, catatan_guru,
+        is_finalized, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        tahun_pelajaran = VALUES(tahun_pelajaran),
+        semester = VALUES(semester),
+        student_id = VALUES(student_id),
+        student_nis = VALUES(student_nis),
+        student_name = VALUES(student_name),
+        kelas = VALUES(kelas),
+        nilai_formatif = VALUES(nilai_formatif),
+        nilai_sumatif = VALUES(nilai_sumatif),
+        nilai_proyek = VALUES(nilai_proyek),
+        nilai_sumatif_tp = VALUES(nilai_sumatif_tp),
+        nilai_praktikum_tp = VALUES(nilai_praktikum_tp),
+        nilai_sumatif_akhir = VALUES(nilai_sumatif_akhir),
+        nilai_akhir = VALUES(nilai_akhir),
+        predikat = VALUES(predikat),
+        capaian_kompetensi = VALUES(capaian_kompetensi),
+        catatan_guru = VALUES(catatan_guru),
+        is_finalized = VALUES(is_finalized),
+        updated_at = VALUES(updated_at)`,
+      [
+        id,
+        normalizeTa(merged.tahunPelajaran),
+        normalizeSemester(merged.semester),
+        String(merged.studentId || ''),
+        String(merged.studentNis || ''),
+        String(merged.studentName || ''),
+        String(merged.kelas || ''),
+        toNum(merged.nilaiFormatif, 0),
+        toNum(merged.nilaiSumatif, 0),
+        toNum(merged.nilaiProyek, 0),
+        merged.nilaiSumatifTp !== undefined ? toNum(merged.nilaiSumatifTp, 0) : toNum(merged.nilaiSumatif, 0),
+        merged.nilaiPraktikumTp !== undefined ? toNum(merged.nilaiPraktikumTp, 0) : toNum(merged.nilaiProyek, 0),
+        merged.nilaiSumatifAkhir !== undefined ? toNum(merged.nilaiSumatifAkhir, 0) : 0,
+        toNum(merged.nilaiAkhir, 0),
+        String(merged.predikat || 'D').slice(0, 4),
+        String(merged.capaianKompetensi || ''),
+        String(merged.catatanGuru || ''),
+        toBoolFlag(merged.isFinalized),
+        updatedAt,
+      ]
+    );
+  }
+
+  const [savedRows] = await conn.execute(
+    `SELECT * FROM \`${cfg.table}\` WHERE id = ? LIMIT 1`,
+    [id]
+  );
+  return {
+    id,
+    item: savedRows?.[0] ? ENTITY_MAPPER[entity](savedRows[0]) : merged,
+  };
+}
+
+export async function handleAdministrasiApiRequest({ method, subPath, body, authHeader }) {
+  const cleanMethod = String(method || 'GET').toUpperCase();
+  const cleanPath = String(subPath || '').replace(/^\/+|\/+$/g, '');
+  const cfg = getMysqlConfig();
+
+  // 1. GET /api/administrasi/health
+  if (cleanMethod === 'GET' && cleanPath === 'health') {
+    if (!isMysqlConfigured()) {
+      return {
+        status: 200,
+        payload: {
+          configured: false,
+          connected: false,
+          mode: 'none',
+          error: 'Variabel koneksi MySQL belum diatur di Environment Variables.',
+        },
+      };
+    }
+
+    if (isPhpBridgeConfigured()) {
+      try {
+        const res = await callPhpBridge('administrasi_health', {});
+        if (res.status >= 200 && res.status < 300) {
+          return {
+            status: 200,
+            payload: {
+              configured: true,
+              connected: true,
+              mode: 'php-bridge',
+              database: res.payload?.database || cfg.database || 'nesj8697_digilab',
+              counts: res.payload?.counts || {
+                jadwal: 0,
+                tp: 0,
+                agenda: 0,
+                absensi: 0,
+                sumatif: 0,
+                asesmenHarian: 0,
+                rapor: 0,
+              },
+            },
+          };
+        }
+        const rawErr = String(res.payload?.error || '');
+        const isOutdatedBridge = rawErr.toLowerCase().includes('action tidak dikenal');
+        return {
+          status: 200,
+          payload: {
+            configured: true,
+            connected: false,
+            mode: 'php-bridge',
+            error: isOutdatedBridge
+              ? 'File soal_api.php di cPanel masih versi lama (belum mendukung Kelola Administrasi). Upload ulang database/soal_api.php terbaru ke cPanel.'
+              : rawErr || 'Gagal mengecek tabel Administrasi Pembelajaran via PHP Bridge.',
+          },
+        };
+      } catch (err) {
+        return {
+          status: 200,
+          payload: {
+            configured: true,
+            connected: false,
+            mode: 'php-bridge',
+            error: err?.message || 'Gagal menghubungi PHP Bridge untuk Administrasi Pembelajaran.',
+          },
+        };
+      }
+    }
+
+    try {
+      const activePool = await ensureAdministrasiSchema();
+      const [
+        [cJadwal],
+        [cTp],
+        [cAgenda],
+        [cAbsensi],
+        [cSumatif],
+        [cAh],
+        [cRapor],
+      ] = await Promise.all([
+        activePool.execute('SELECT COUNT(*) AS cnt FROM jadwal_pelajaran'),
+        activePool.execute('SELECT COUNT(*) AS cnt FROM tujuan_pembelajaran'),
+        activePool.execute('SELECT COUNT(*) AS cnt FROM agenda_harian'),
+        activePool.execute('SELECT COUNT(*) AS cnt FROM absensi_siswa'),
+        activePool.execute('SELECT COUNT(*) AS cnt FROM nilai_sumatif'),
+        activePool.execute('SELECT COUNT(*) AS cnt FROM nilai_asesmen_harian'),
+        activePool.execute('SELECT COUNT(*) AS cnt FROM nilai_rapor'),
+      ]);
+      return {
+        status: 200,
+        payload: {
+          configured: true,
+          connected: true,
+          mode: 'direct-mysql',
+          database: cfg.database,
+          counts: {
+            jadwal: Number(cJadwal?.[0]?.cnt || 0),
+            tp: Number(cTp?.[0]?.cnt || 0),
+            agenda: Number(cAgenda?.[0]?.cnt || 0),
+            absensi: Number(cAbsensi?.[0]?.cnt || 0),
+            sumatif: Number(cSumatif?.[0]?.cnt || 0),
+            asesmenHarian: Number(cAh?.[0]?.cnt || 0),
+            rapor: Number(cRapor?.[0]?.cnt || 0),
+          },
+        },
+      };
+    } catch (err) {
+      const mapped = formatDbError(err);
+      return {
+        status: 200,
+        payload: {
+          configured: true,
+          connected: false,
+          mode: 'direct-mysql',
+          error: mapped.message,
+          code: mapped.code,
+        },
+      };
+    }
+  }
+
+  // 2. GET /api/administrasi -> list all 7 tables
+  if (cleanMethod === 'GET' && cleanPath === '') {
+    if (!isMysqlConfigured()) {
+      return {
+        status: 200,
+        payload: {
+          configured: false,
+          jadwal: [],
+          tp: [],
+          agenda: [],
+          absensi: [],
+          sumatif: [],
+          asesmenHarian: [],
+          rapor: [],
+        },
+      };
+    }
+
+    if (isPhpBridgeConfigured()) {
+      try {
+        const res = await callPhpBridge('administrasi_list', {});
+        if (res.status < 200 || res.status >= 300) {
+          const rawErr = String(res.payload?.error || '');
+          return {
+            status: res.status,
+            payload: {
+              configured: true,
+              jadwal: [],
+              tp: [],
+              agenda: [],
+              absensi: [],
+              sumatif: [],
+              asesmenHarian: [],
+              rapor: [],
+              error: rawErr.toLowerCase().includes('action tidak dikenal')
+                ? 'File soal_api.php di cPanel masih versi lama. Upload ulang database/soal_api.php terbaru ke cPanel.'
+                : rawErr || 'Gagal memuat data Administrasi Pembelajaran dari PHP Bridge.',
+            },
+          };
+        }
+        return {
+          status: 200,
+          payload: {
+            configured: true,
+            jadwal: Array.isArray(res.payload?.jadwal) ? res.payload.jadwal : [],
+            tp: Array.isArray(res.payload?.tp) ? res.payload.tp : [],
+            agenda: Array.isArray(res.payload?.agenda) ? res.payload.agenda : [],
+            absensi: Array.isArray(res.payload?.absensi) ? res.payload.absensi : [],
+            sumatif: Array.isArray(res.payload?.sumatif) ? res.payload.sumatif : [],
+            asesmenHarian: Array.isArray(res.payload?.asesmenHarian) ? res.payload.asesmenHarian : [],
+            rapor: Array.isArray(res.payload?.rapor) ? res.payload.rapor : [],
+          },
+        };
+      } catch (err) {
+        return {
+          status: 502,
+          payload: {
+            configured: true,
+            jadwal: [],
+            tp: [],
+            agenda: [],
+            absensi: [],
+            sumatif: [],
+            asesmenHarian: [],
+            rapor: [],
+            error: err?.message || 'Gagal menghubungi PHP Bridge.',
+          },
+        };
+      }
+    }
+
+    try {
+      const activePool = await ensureAdministrasiSchema();
+      const [
+        [jadwalRows],
+        [tpRows],
+        [agendaRows],
+        [absensiRows],
+        [sumatifRows],
+        [ahRows],
+        [raporRows],
+      ] = await Promise.all([
+        activePool.execute('SELECT * FROM jadwal_pelajaran'),
+        activePool.execute('SELECT * FROM tujuan_pembelajaran'),
+        activePool.execute('SELECT * FROM agenda_harian'),
+        activePool.execute('SELECT * FROM absensi_siswa'),
+        activePool.execute('SELECT * FROM nilai_sumatif'),
+        activePool.execute('SELECT * FROM nilai_asesmen_harian'),
+        activePool.execute('SELECT * FROM nilai_rapor'),
+      ]);
+      return {
+        status: 200,
+        payload: {
+          configured: true,
+          jadwal: Array.isArray(jadwalRows) ? jadwalRows.map(mapJadwalRow) : [],
+          tp: Array.isArray(tpRows) ? tpRows.map(mapTpRow) : [],
+          agenda: Array.isArray(agendaRows) ? agendaRows.map(mapAgendaRow) : [],
+          absensi: Array.isArray(absensiRows) ? absensiRows.map(mapAbsensiRow) : [],
+          sumatif: Array.isArray(sumatifRows) ? sumatifRows.map(mapSumatifRow) : [],
+          asesmenHarian: Array.isArray(ahRows) ? ahRows.map(mapAsesmenHarianRow) : [],
+          rapor: Array.isArray(raporRows) ? raporRows.map(mapRaporRow) : [],
+        },
+      };
+    } catch (err) {
+      const mapped = formatDbError(err);
+      return {
+        status: mapped.status,
+        payload: {
+          configured: true,
+          jadwal: [],
+          tp: [],
+          agenda: [],
+          absensi: [],
+          sumatif: [],
+          asesmenHarian: [],
+          rapor: [],
+          error: mapped.message,
+          code: mapped.code,
+        },
+      };
+    }
+  }
+
+  // All admin write routes require verified Admin Bearer token
+  if (!(await verifyAdminToken(authHeader))) {
+    return {
+      status: 401,
+      payload: {
+        error: 'Sesi admin MySQL belum terverifikasi. Masukkan passcode admin untuk menyimpan ke database nesj8697_digilab.',
+        code: 'ADMIN_UNAUTHORIZED',
+      },
+    };
+  }
+
+  if (!isMysqlConfigured()) {
+    return {
+      status: 503,
+      payload: {
+        error: 'Database MySQL (nesj8697_digilab) belum dikonfigurasi.',
+        code: 'MYSQL_NOT_CONFIGURED',
+      },
+    };
+  }
+
+  // Delegate admin writes to PHP Bridge if configured
+  if (isPhpBridgeConfigured()) {
+    try {
+      if (cleanMethod === 'POST' && cleanPath === 'upsert') {
+        return await callPhpBridge('administrasi_upsert', body || {});
+      }
+      if (cleanMethod === 'POST' && cleanPath === 'batch') {
+        return await callPhpBridge('administrasi_batch', body || {});
+      }
+      if (cleanMethod === 'POST' && cleanPath === 'delete') {
+        return await callPhpBridge('administrasi_delete', body || {});
+      }
+      if (cleanMethod === 'POST' && cleanPath === 'bulk') {
+        return await callPhpBridge('administrasi_bulk', body || {});
+      }
+      return { status: 404, payload: { error: 'Endpoint Administrasi Pembelajaran tidak ditemukan.' } };
+    } catch (err) {
+      return {
+        status: 502,
+        payload: { error: err?.message || 'Gagal menghubungi PHP Bridge.' },
+      };
+    }
+  }
+
+  // Direct MySQL Admin Writes
+  try {
+    const activePool = await ensureAdministrasiSchema();
+    const now = new Date().toISOString();
+
+    if (cleanMethod === 'POST' && cleanPath === 'upsert') {
+      const entity = String(body?.entity || '').trim();
+      if (!ENTITY_CONFIG[entity]) {
+        return { status: 400, payload: { error: 'Parameter entity tidak valid.' } };
+      }
+      const conn = await activePool.getConnection();
+      let saved;
+      try {
+        await conn.beginTransaction();
+        saved = await upsertSingleEntityInConn(conn, entity, body?.item || {}, body?.id, now);
+        await conn.commit();
+      } catch (err) {
+        await conn.rollback().catch(() => {});
+        throw err;
+      } finally {
+        conn.release();
+      }
+      return { status: 200, payload: { ok: true, id: saved.id, item: saved.item } };
+    }
+
+    if (cleanMethod === 'POST' && cleanPath === 'batch') {
+      const operations = Array.isArray(body?.operations) ? body.operations : [];
+      if (operations.length === 0) {
+        return { status: 400, payload: { error: 'Daftar operasi batch tidak boleh kosong.' } };
+      }
+      const conn = await activePool.getConnection();
+      const results = [];
+      try {
+        await conn.beginTransaction();
+        for (const op of operations) {
+          const action = String(op?.action || 'upsert').toLowerCase();
+          const entity = String(op?.entity || '').trim();
+          const cfgEnt = ENTITY_CONFIG[entity];
+          if (!cfgEnt) {
+            throw new Error(`Entitas batch tidak valid: ${entity}`);
+          }
+          if (action === 'delete') {
+            const delId = String(op?.id || '').trim();
+            if (delId) {
+              await conn.execute(`DELETE FROM \`${cfgEnt.table}\` WHERE id = ?`, [delId]);
+              results.push({ entity, action: 'delete', id: delId });
+            }
+          } else {
+            const saved = await upsertSingleEntityInConn(conn, entity, op?.item || {}, op?.id, now);
+            results.push({ entity, action: 'upsert', id: saved.id, item: saved.item });
+          }
+        }
+        await conn.commit();
+      } catch (err) {
+        await conn.rollback().catch(() => {});
+        throw err;
+      } finally {
+        conn.release();
+      }
+      return { status: 200, payload: { ok: true, results } };
+    }
+
+    if (cleanMethod === 'POST' && cleanPath === 'delete') {
+      const entity = String(body?.entity || '').trim();
+      const id = String(body?.id || '').trim();
+      const cfgEnt = ENTITY_CONFIG[entity];
+      if (!cfgEnt || !id) {
+        return { status: 400, payload: { error: 'Parameter entity dan id wajib diisi.' } };
+      }
+      await activePool.execute(`DELETE FROM \`${cfgEnt.table}\` WHERE id = ?`, [id]);
+      return { status: 200, payload: { ok: true, id } };
+    }
+
+    if (cleanMethod === 'POST' && cleanPath === 'bulk') {
+      const entityMap = [
+        ['jadwal', body?.jadwal],
+        ['tp', body?.tp],
+        ['agenda', body?.agenda],
+        ['absensi', body?.absensi],
+        ['sumatif', body?.sumatif],
+        ['asesmen_harian', body?.asesmenHarian],
+        ['rapor', body?.rapor],
+      ];
+      const conn = await activePool.getConnection();
+      const processed = {
+        jadwal: 0,
+        tp: 0,
+        agenda: 0,
+        absensi: 0,
+        sumatif: 0,
+        asesmenHarian: 0,
+        rapor: 0,
+      };
+      try {
+        await conn.beginTransaction();
+        for (const [ent, list] of entityMap) {
+          if (!Array.isArray(list)) continue;
+          for (const item of list) {
+            if (!item || typeof item !== 'object') continue;
+            await upsertSingleEntityInConn(conn, ent, item, item.id, now);
+            const statKey = ent === 'asesmen_harian' ? 'asesmenHarian' : ent;
+            processed[statKey]++;
+          }
+        }
+        await conn.commit();
+      } catch (err) {
+        await conn.rollback().catch(() => {});
+        throw err;
+      } finally {
+        conn.release();
+      }
+      return { status: 201, payload: { ok: true, processed } };
+    }
+
+    return { status: 404, payload: { error: 'Endpoint Administrasi Pembelajaran tidak ditemukan.' } };
+  } catch (err) {
+    const mapped = formatDbError(err);
+    return {
+      status: mapped.status,
+      payload: { error: mapped.message, code: mapped.code },
+    };
+  }
+}

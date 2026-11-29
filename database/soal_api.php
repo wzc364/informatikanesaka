@@ -162,6 +162,169 @@ function ensureTables(PDO $pdo): void {
                 ON UPDATE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     ");
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS `jadwal_pelajaran` (
+            `id` VARCHAR(120) NOT NULL,
+            `tahun_pelajaran` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+            `semester` VARCHAR(16) NOT NULL DEFAULT 'Ganjil',
+            `kelas` VARCHAR(100) NOT NULL,
+            `hari` VARCHAR(16) NOT NULL,
+            `jam_ke` VARCHAR(32) NOT NULL,
+            `waktu_mulai` VARCHAR(16) NOT NULL DEFAULT '',
+            `waktu_selesai` VARCHAR(16) NOT NULL DEFAULT '',
+            `mata_pelajaran` VARCHAR(255) NOT NULL,
+            `topik` VARCHAR(255) NULL,
+            `guru` VARCHAR(255) NULL,
+            `ruang` VARCHAR(100) NULL,
+            `is_break` TINYINT(1) NOT NULL DEFAULT 0,
+            `created_at` VARCHAR(40) NOT NULL,
+            `updated_at` VARCHAR(40) NOT NULL,
+            PRIMARY KEY (`id`),
+            INDEX `idx_jadwal_ta_sem_kelas` (`tahun_pelajaran`, `semester`, `kelas`),
+            INDEX `idx_jadwal_hari` (`hari`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    ");
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS `tujuan_pembelajaran` (
+            `id` VARCHAR(120) NOT NULL,
+            `tahun_pelajaran` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+            `kode_tp` VARCHAR(64) NOT NULL,
+            `kelas` VARCHAR(100) NOT NULL,
+            `elemen` VARCHAR(255) NOT NULL,
+            `materi_id` VARCHAR(120) NULL,
+            `deskripsi` LONGTEXT NOT NULL,
+            `indikator` LONGTEXT NULL,
+            `kkm` INT NOT NULL DEFAULT 75,
+            `is_sumatif` TINYINT(1) NOT NULL DEFAULT 0,
+            `is_praktikum` TINYINT(1) NOT NULL DEFAULT 0,
+            `created_at` VARCHAR(40) NOT NULL,
+            `updated_at` VARCHAR(40) NOT NULL,
+            PRIMARY KEY (`id`),
+            INDEX `idx_tp_ta_kode` (`tahun_pelajaran`, `kode_tp`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    ");
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS `agenda_harian` (
+            `id` VARCHAR(120) NOT NULL,
+            `tahun_pelajaran` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+            `semester` VARCHAR(16) NOT NULL DEFAULT 'Ganjil',
+            `tanggal` VARCHAR(20) NOT NULL,
+            `kelas` VARCHAR(100) NOT NULL DEFAULT '',
+            `pertemuan_ke` VARCHAR(32) NOT NULL DEFAULT '1',
+            `jadwal_id` VARCHAR(120) NULL,
+            `hari` VARCHAR(24) NULL,
+            `jam_ke` VARCHAR(32) NULL,
+            `waktu_mulai` VARCHAR(16) NULL,
+            `waktu_selesai` VARCHAR(16) NULL,
+            `mata_pelajaran` VARCHAR(255) NULL,
+            `jenis_kegiatan` VARCHAR(100) NULL,
+            `attendance_mode` VARCHAR(32) NULL,
+            `tp_id` VARCHAR(120) NULL,
+            `tp_kode` VARCHAR(64) NULL,
+            `materi` LONGTEXT NOT NULL,
+            `kegiatan` LONGTEXT NOT NULL,
+            `catatan` LONGTEXT NULL,
+            `hadir_count` INT NOT NULL DEFAULT 0,
+            `sakit_count` INT NOT NULL DEFAULT 0,
+            `izin_count` INT NOT NULL DEFAULT 0,
+            `alpa_count` INT NOT NULL DEFAULT 0,
+            `created_at` VARCHAR(40) NOT NULL,
+            `updated_at` VARCHAR(40) NOT NULL,
+            PRIMARY KEY (`id`),
+            INDEX `idx_agenda_ta_sem_tgl_kls` (`tahun_pelajaran`, `semester`, `tanggal`, `kelas`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    ");
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS `absensi_siswa` (
+            `id` VARCHAR(180) NOT NULL,
+            `tahun_pelajaran` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+            `semester` VARCHAR(16) NOT NULL DEFAULT 'Ganjil',
+            `tanggal` VARCHAR(20) NOT NULL,
+            `kelas` VARCHAR(100) NOT NULL,
+            `agenda_id` VARCHAR(120) NULL,
+            `pertemuan_ke` VARCHAR(32) NULL,
+            `jam_ke` VARCHAR(32) NULL,
+            `materi` LONGTEXT NULL,
+            `entries_json` LONGTEXT NOT NULL,
+            `updated_at` VARCHAR(40) NOT NULL,
+            PRIMARY KEY (`id`),
+            INDEX `idx_absensi_agenda` (`agenda_id`),
+            INDEX `idx_absensi_ta_sem_tgl_kls` (`tahun_pelajaran`, `semester`, `tanggal`, `kelas`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    ");
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS `nilai_sumatif` (
+            `id` VARCHAR(180) NOT NULL,
+            `tahun_pelajaran` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+            `semester` VARCHAR(16) NOT NULL DEFAULT 'Ganjil',
+            `kelas` VARCHAR(100) NOT NULL,
+            `judul` VARCHAR(255) NOT NULL,
+            `jenis` VARCHAR(64) NOT NULL,
+            `tanggal` VARCHAR(20) NOT NULL,
+            `tp_id` VARCHAR(120) NULL,
+            `tp_kode` VARCHAR(64) NULL,
+            `bobot` DOUBLE NOT NULL DEFAULT 1,
+            `scores_json` LONGTEXT NOT NULL,
+            `notes_json` LONGTEXT NULL,
+            `created_at` VARCHAR(40) NOT NULL,
+            `updated_at` VARCHAR(40) NOT NULL,
+            PRIMARY KEY (`id`),
+            INDEX `idx_sumatif_ta_sem_kls` (`tahun_pelajaran`, `semester`, `kelas`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    ");
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS `nilai_asesmen_harian` (
+            `id` VARCHAR(180) NOT NULL,
+            `agenda_id` VARCHAR(120) NOT NULL,
+            `tahun_pelajaran` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+            `semester` VARCHAR(16) NOT NULL DEFAULT 'Ganjil',
+            `kelas` VARCHAR(100) NOT NULL,
+            `tanggal` VARCHAR(20) NOT NULL,
+            `materi` LONGTEXT NOT NULL,
+            `tp_id` VARCHAR(120) NULL,
+            `tp_kode` VARCHAR(64) NULL,
+            `scores_json` LONGTEXT NOT NULL,
+            `notes_json` LONGTEXT NULL,
+            `created_at` VARCHAR(40) NOT NULL,
+            `updated_at` VARCHAR(40) NOT NULL,
+            PRIMARY KEY (`id`),
+            INDEX `idx_ah_agenda` (`agenda_id`),
+            INDEX `idx_ah_ta_sem_kls` (`tahun_pelajaran`, `semester`, `kelas`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    ");
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS `nilai_rapor` (
+            `id` VARCHAR(180) NOT NULL,
+            `tahun_pelajaran` VARCHAR(32) NOT NULL DEFAULT '2025/2026',
+            `semester` VARCHAR(16) NOT NULL DEFAULT 'Ganjil',
+            `student_id` VARCHAR(120) NOT NULL,
+            `student_nis` VARCHAR(64) NOT NULL DEFAULT '',
+            `student_name` VARCHAR(255) NOT NULL,
+            `kelas` VARCHAR(100) NOT NULL,
+            `nilai_formatif` DOUBLE NOT NULL DEFAULT 0,
+            `nilai_sumatif` DOUBLE NOT NULL DEFAULT 0,
+            `nilai_proyek` DOUBLE NOT NULL DEFAULT 0,
+            `nilai_sumatif_tp` DOUBLE NULL,
+            `nilai_praktikum_tp` DOUBLE NULL,
+            `nilai_sumatif_akhir` DOUBLE NULL,
+            `nilai_akhir` DOUBLE NOT NULL DEFAULT 0,
+            `predikat` VARCHAR(4) NOT NULL DEFAULT 'D',
+            `capaian_kompetensi` LONGTEXT NOT NULL,
+            `catatan_guru` LONGTEXT NULL,
+            `is_finalized` TINYINT(1) NOT NULL DEFAULT 0,
+            `updated_at` VARCHAR(40) NOT NULL,
+            PRIMARY KEY (`id`),
+            INDEX `idx_rapor_ta_sem_kls` (`tahun_pelajaran`, `semester`, `kelas`),
+            INDEX `idx_rapor_student` (`student_id`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    ");
 }
 
 function slugifyPartPhp(string $raw): string {
@@ -229,6 +392,386 @@ function upsertClassPhp(PDO $pdo, string $kelas, string $ta, string $now): ?stri
 
 function pruneEmptyClassesPhp(PDO $pdo): void {
     $pdo->exec('DELETE FROM classes WHERE id NOT IN (SELECT DISTINCT class_id FROM students WHERE class_id IS NOT NULL)');
+}
+
+function normalizeSemesterPhp($raw): string {
+    return trim((string)$raw) === 'Genap' ? 'Genap' : 'Ganjil';
+}
+
+function decodeJsonObjectPhp($raw) {
+    if (is_array($raw)) {
+        return count($raw) === 0 ? new stdClass() : $raw;
+    }
+    if (is_object($raw)) {
+        return $raw;
+    }
+    if (is_string($raw) && trim($raw) !== '') {
+        $decoded = json_decode($raw, true);
+        if (is_array($decoded)) {
+            return count($decoded) === 0 ? new stdClass() : $decoded;
+        }
+    }
+    return new stdClass();
+}
+
+function encodeJsonObjectPhp($raw): string {
+    if (is_string($raw) && trim($raw) !== '') {
+        $decoded = json_decode($raw, true);
+        if (is_array($decoded)) {
+            return count($decoded) === 0 ? '{}' : (json_encode($decoded, JSON_UNESCAPED_UNICODE) ?: '{}');
+        }
+    }
+    if (is_array($raw)) {
+        return count($raw) === 0 ? '{}' : (json_encode($raw, JSON_UNESCAPED_UNICODE) ?: '{}');
+    }
+    if (is_object($raw)) {
+        return json_encode($raw, JSON_UNESCAPED_UNICODE) ?: '{}';
+    }
+    return '{}';
+}
+
+function administrasiEntityTablePhp(string $entity): ?array {
+    switch ($entity) {
+        case 'jadwal': return ['table' => 'jadwal_pelajaran', 'prefix' => 'jdw'];
+        case 'tp': return ['table' => 'tujuan_pembelajaran', 'prefix' => 'tp'];
+        case 'agenda': return ['table' => 'agenda_harian', 'prefix' => 'agd'];
+        case 'absensi': return ['table' => 'absensi_siswa', 'prefix' => 'abs'];
+        case 'sumatif': return ['table' => 'nilai_sumatif', 'prefix' => 'sum'];
+        case 'asesmen_harian': return ['table' => 'nilai_asesmen_harian', 'prefix' => 'ah'];
+        case 'rapor': return ['table' => 'nilai_rapor', 'prefix' => 'rpr'];
+        default: return null;
+    }
+}
+
+function mapJadwalRowPhp(array $row): array {
+    $res = [
+        'id' => (string)$row['id'],
+        'tahunPelajaran' => normalizeTaPhp($row['tahun_pelajaran'] ?? ''),
+        'semester' => normalizeSemesterPhp($row['semester'] ?? ''),
+        'kelas' => (string)($row['kelas'] ?? ''),
+        'hari' => (string)($row['hari'] ?? 'Senin'),
+        'jamKe' => (string)($row['jam_ke'] ?? '1'),
+        'waktuMulai' => (string)($row['waktu_mulai'] ?? ''),
+        'waktuSelesai' => (string)($row['waktu_selesai'] ?? ''),
+        'mataPelajaran' => (string)($row['mata_pelajaran'] ?? ''),
+        'isBreak' => ((int)($row['is_break'] ?? 0)) === 1,
+        'createdAt' => (string)($row['created_at'] ?? ''),
+        'updatedAt' => (string)($row['updated_at'] ?? ''),
+    ];
+    if (!empty($row['topik'])) $res['topik'] = (string)$row['topik'];
+    if (!empty($row['guru'])) $res['guru'] = (string)$row['guru'];
+    if (!empty($row['ruang'])) $res['ruang'] = (string)$row['ruang'];
+    return $res;
+}
+
+function mapTpRowPhp(array $row): array {
+    return [
+        'id' => (string)$row['id'],
+        'tahunPelajaran' => normalizeTaPhp($row['tahun_pelajaran'] ?? ''),
+        'kodeTp' => (string)($row['kode_tp'] ?? ''),
+        'kelas' => (string)($row['kelas'] ?? ''),
+        'elemen' => (string)($row['elemen'] ?? ''),
+        'materiId' => (string)($row['materi_id'] ?? ''),
+        'deskripsi' => (string)($row['deskripsi'] ?? ''),
+        'indikator' => (string)($row['indikator'] ?? ''),
+        'kkm' => (int)($row['kkm'] ?? 75),
+        'isSumatif' => ((int)($row['is_sumatif'] ?? 0)) === 1,
+        'isPraktikum' => ((int)($row['is_praktikum'] ?? 0)) === 1,
+        'createdAt' => (string)($row['created_at'] ?? ''),
+        'updatedAt' => (string)($row['updated_at'] ?? ''),
+    ];
+}
+
+function mapAgendaRowPhp(array $row): array {
+    $res = [
+        'id' => (string)$row['id'],
+        'tahunPelajaran' => normalizeTaPhp($row['tahun_pelajaran'] ?? ''),
+        'semester' => normalizeSemesterPhp($row['semester'] ?? ''),
+        'tanggal' => (string)($row['tanggal'] ?? ''),
+        'kelas' => (string)($row['kelas'] ?? ''),
+        'pertemuanKe' => (string)($row['pertemuan_ke'] ?? ''),
+        'jadwalId' => (string)($row['jadwal_id'] ?? ''),
+        'hari' => (string)($row['hari'] ?? ''),
+        'jamKe' => (string)($row['jam_ke'] ?? ''),
+        'waktuMulai' => (string)($row['waktu_mulai'] ?? ''),
+        'waktuSelesai' => (string)($row['waktu_selesai'] ?? ''),
+        'mataPelajaran' => (string)($row['mata_pelajaran'] ?? ''),
+        'jenisKegiatan' => (string)($row['jenis_kegiatan'] ?? ''),
+        'tpId' => (string)($row['tp_id'] ?? ''),
+        'tpKode' => (string)($row['tp_kode'] ?? ''),
+        'materi' => (string)($row['materi'] ?? ''),
+        'kegiatan' => (string)($row['kegiatan'] ?? ''),
+        'catatan' => (string)($row['catatan'] ?? ''),
+        'hadirCount' => (int)($row['hadir_count'] ?? 0),
+        'sakitCount' => (int)($row['sakit_count'] ?? 0),
+        'izinCount' => (int)($row['izin_count'] ?? 0),
+        'alpaCount' => (int)($row['alpa_count'] ?? 0),
+        'createdAt' => (string)($row['created_at'] ?? ''),
+        'updatedAt' => (string)($row['updated_at'] ?? ''),
+    ];
+    if (!empty($row['attendance_mode'])) $res['attendanceMode'] = (string)$row['attendance_mode'];
+    return $res;
+}
+
+function mapAbsensiRowPhp(array $row): array {
+    return [
+        'id' => (string)$row['id'],
+        'tahunPelajaran' => normalizeTaPhp($row['tahun_pelajaran'] ?? ''),
+        'semester' => normalizeSemesterPhp($row['semester'] ?? ''),
+        'tanggal' => (string)($row['tanggal'] ?? ''),
+        'kelas' => (string)($row['kelas'] ?? ''),
+        'agendaId' => (string)($row['agenda_id'] ?? ''),
+        'pertemuanKe' => (string)($row['pertemuan_ke'] ?? ''),
+        'jamKe' => (string)($row['jam_ke'] ?? ''),
+        'materi' => (string)($row['materi'] ?? ''),
+        'entries' => decodeJsonObjectPhp($row['entries_json'] ?? '{}'),
+        'updatedAt' => (string)($row['updated_at'] ?? ''),
+    ];
+}
+
+function mapSumatifRowPhp(array $row): array {
+    $bobot = (float)($row['bobot'] ?? 1);
+    return [
+        'id' => (string)$row['id'],
+        'tahunPelajaran' => normalizeTaPhp($row['tahun_pelajaran'] ?? ''),
+        'semester' => normalizeSemesterPhp($row['semester'] ?? ''),
+        'kelas' => (string)($row['kelas'] ?? ''),
+        'judul' => (string)($row['judul'] ?? ''),
+        'jenis' => (string)($row['jenis'] ?? 'Sumatif Lingkup Materi'),
+        'tanggal' => (string)($row['tanggal'] ?? ''),
+        'tpId' => (string)($row['tp_id'] ?? ''),
+        'tpKode' => (string)($row['tp_kode'] ?? ''),
+        'bobot' => $bobot > 0 ? $bobot : 1,
+        'scores' => decodeJsonObjectPhp($row['scores_json'] ?? '{}'),
+        'notes' => decodeJsonObjectPhp($row['notes_json'] ?? '{}'),
+        'createdAt' => (string)($row['created_at'] ?? ''),
+        'updatedAt' => (string)($row['updated_at'] ?? ''),
+    ];
+}
+
+function mapAsesmenHarianRowPhp(array $row): array {
+    return [
+        'id' => (string)$row['id'],
+        'agendaId' => (string)(!empty($row['agenda_id']) ? $row['agenda_id'] : $row['id']),
+        'tahunPelajaran' => normalizeTaPhp($row['tahun_pelajaran'] ?? ''),
+        'semester' => normalizeSemesterPhp($row['semester'] ?? ''),
+        'kelas' => (string)($row['kelas'] ?? ''),
+        'tanggal' => (string)($row['tanggal'] ?? ''),
+        'materi' => (string)($row['materi'] ?? ''),
+        'tpId' => (string)($row['tp_id'] ?? ''),
+        'tpKode' => (string)($row['tp_kode'] ?? ''),
+        'scores' => decodeJsonObjectPhp($row['scores_json'] ?? '{}'),
+        'notes' => decodeJsonObjectPhp($row['notes_json'] ?? '{}'),
+        'createdAt' => (string)($row['created_at'] ?? ''),
+        'updatedAt' => (string)($row['updated_at'] ?? ''),
+    ];
+}
+
+function mapRaporRowPhp(array $row): array {
+    return [
+        'id' => (string)$row['id'],
+        'tahunPelajaran' => normalizeTaPhp($row['tahun_pelajaran'] ?? ''),
+        'semester' => normalizeSemesterPhp($row['semester'] ?? ''),
+        'studentId' => (string)($row['student_id'] ?? ''),
+        'studentNis' => (string)($row['student_nis'] ?? ''),
+        'studentName' => (string)($row['student_name'] ?? ''),
+        'kelas' => (string)($row['kelas'] ?? ''),
+        'nilaiFormatif' => (float)($row['nilai_formatif'] ?? 0),
+        'nilaiSumatif' => (float)($row['nilai_sumatif'] ?? 0),
+        'nilaiProyek' => (float)($row['nilai_proyek'] ?? 0),
+        'nilaiSumatifTp' => $row['nilai_sumatif_tp'] !== null ? (float)$row['nilai_sumatif_tp'] : (float)($row['nilai_sumatif'] ?? 0),
+        'nilaiPraktikumTp' => $row['nilai_praktikum_tp'] !== null ? (float)$row['nilai_praktikum_tp'] : (float)($row['nilai_proyek'] ?? 0),
+        'nilaiSumatifAkhir' => $row['nilai_sumatif_akhir'] !== null ? (float)$row['nilai_sumatif_akhir'] : 0,
+        'nilaiAkhir' => (float)($row['nilai_akhir'] ?? 0),
+        'predikat' => (string)($row['predikat'] ?? 'D'),
+        'capaianKompetensi' => (string)($row['capaian_kompetensi'] ?? ''),
+        'catatanGuru' => (string)($row['catatan_guru'] ?? ''),
+        'isFinalized' => ((int)($row['is_finalized'] ?? 0)) === 1,
+        'updatedAt' => (string)($row['updated_at'] ?? ''),
+    ];
+}
+
+function mapAdministrasiRowPhp(string $entity, array $row): array {
+    switch ($entity) {
+        case 'jadwal': return mapJadwalRowPhp($row);
+        case 'tp': return mapTpRowPhp($row);
+        case 'agenda': return mapAgendaRowPhp($row);
+        case 'absensi': return mapAbsensiRowPhp($row);
+        case 'sumatif': return mapSumatifRowPhp($row);
+        case 'asesmen_harian': return mapAsesmenHarianRowPhp($row);
+        case 'rapor': return mapRaporRowPhp($row);
+        default: return $row;
+    }
+}
+
+function upsertAdministrasiPhp(PDO $pdo, string $entity, array $rawItem, ?string $explicitId, string $now): array {
+    $cfgEnt = administrasiEntityTablePhp($entity);
+    if (!$cfgEnt) {
+        throw new RuntimeException("Entitas administrasi tidak valid: {$entity}");
+    }
+    $table = $cfgEnt['table'];
+    $id = trim((string)($explicitId ?: ($rawItem['id'] ?? '')));
+    if ($id === '') {
+        $id = generateId($cfgEnt['prefix']);
+    }
+
+    $qExist = $pdo->prepare("SELECT * FROM `{$table}` WHERE id = ? LIMIT 1");
+    $qExist->execute([$id]);
+    $existRow = $qExist->fetch();
+    $existing = $existRow ? mapAdministrasiRowPhp($entity, $existRow) : [];
+    $merged = array_merge($existing, $rawItem);
+    $merged['id'] = $id;
+
+    $createdAt = trim((string)($merged['createdAt'] ?? $existing['createdAt'] ?? $now)) ?: $now;
+    $updatedAt = trim((string)($merged['updatedAt'] ?? $now)) ?: $now;
+
+    if ($entity === 'jadwal') {
+        $pdo->prepare("INSERT INTO jadwal_pelajaran (id, tahun_pelajaran, semester, kelas, hari, jam_ke, waktu_mulai, waktu_selesai, mata_pelajaran, topik, guru, ruang, is_break, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE tahun_pelajaran=VALUES(tahun_pelajaran), semester=VALUES(semester), kelas=VALUES(kelas), hari=VALUES(hari), jam_ke=VALUES(jam_ke), waktu_mulai=VALUES(waktu_mulai), waktu_selesai=VALUES(waktu_selesai), mata_pelajaran=VALUES(mata_pelajaran), topik=VALUES(topik), guru=VALUES(guru), ruang=VALUES(ruang), is_break=VALUES(is_break), updated_at=VALUES(updated_at)")
+            ->execute([
+                $id,
+                normalizeTaPhp($merged['tahunPelajaran'] ?? ''),
+                normalizeSemesterPhp($merged['semester'] ?? ''),
+                (string)($merged['kelas'] ?? ''),
+                (string)($merged['hari'] ?? 'Senin'),
+                (string)($merged['jamKe'] ?? '1'),
+                (string)($merged['waktuMulai'] ?? ''),
+                (string)($merged['waktuSelesai'] ?? ''),
+                (string)($merged['mataPelajaran'] ?? ''),
+                !empty($merged['topik']) ? (string)$merged['topik'] : null,
+                !empty($merged['guru']) ? (string)$merged['guru'] : null,
+                !empty($merged['ruang']) ? (string)$merged['ruang'] : null,
+                !empty($merged['isBreak']) ? 1 : 0,
+                $createdAt,
+                $updatedAt,
+            ]);
+    } elseif ($entity === 'tp') {
+        $pdo->prepare("INSERT INTO tujuan_pembelajaran (id, tahun_pelajaran, kode_tp, kelas, elemen, materi_id, deskripsi, indikator, kkm, is_sumatif, is_praktikum, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE tahun_pelajaran=VALUES(tahun_pelajaran), kode_tp=VALUES(kode_tp), kelas=VALUES(kelas), elemen=VALUES(elemen), materi_id=VALUES(materi_id), deskripsi=VALUES(deskripsi), indikator=VALUES(indikator), kkm=VALUES(kkm), is_sumatif=VALUES(is_sumatif), is_praktikum=VALUES(is_praktikum), updated_at=VALUES(updated_at)")
+            ->execute([
+                $id,
+                normalizeTaPhp($merged['tahunPelajaran'] ?? ''),
+                (string)($merged['kodeTp'] ?? ''),
+                (string)($merged['kelas'] ?? ''),
+                (string)($merged['elemen'] ?? ''),
+                (string)($merged['materiId'] ?? ''),
+                (string)($merged['deskripsi'] ?? ''),
+                (string)($merged['indikator'] ?? ''),
+                (int)($merged['kkm'] ?? 75),
+                !empty($merged['isSumatif']) ? 1 : 0,
+                !empty($merged['isPraktikum']) ? 1 : 0,
+                $createdAt,
+                $updatedAt,
+            ]);
+    } elseif ($entity === 'agenda') {
+        $pdo->prepare("INSERT INTO agenda_harian (id, tahun_pelajaran, semester, tanggal, kelas, pertemuan_ke, jadwal_id, hari, jam_ke, waktu_mulai, waktu_selesai, mata_pelajaran, jenis_kegiatan, attendance_mode, tp_id, tp_kode, materi, kegiatan, catatan, hadir_count, sakit_count, izin_count, alpa_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE tahun_pelajaran=VALUES(tahun_pelajaran), semester=VALUES(semester), tanggal=VALUES(tanggal), kelas=VALUES(kelas), pertemuan_ke=VALUES(pertemuan_ke), jadwal_id=VALUES(jadwal_id), hari=VALUES(hari), jam_ke=VALUES(jam_ke), waktu_mulai=VALUES(waktu_mulai), waktu_selesai=VALUES(waktu_selesai), mata_pelajaran=VALUES(mata_pelajaran), jenis_kegiatan=VALUES(jenis_kegiatan), attendance_mode=VALUES(attendance_mode), tp_id=VALUES(tp_id), tp_kode=VALUES(tp_kode), materi=VALUES(materi), kegiatan=VALUES(kegiatan), catatan=VALUES(catatan), hadir_count=VALUES(hadir_count), sakit_count=VALUES(sakit_count), izin_count=VALUES(izin_count), alpa_count=VALUES(alpa_count), updated_at=VALUES(updated_at)")
+            ->execute([
+                $id,
+                normalizeTaPhp($merged['tahunPelajaran'] ?? ''),
+                normalizeSemesterPhp($merged['semester'] ?? ''),
+                (string)($merged['tanggal'] ?? ''),
+                (string)($merged['kelas'] ?? ''),
+                (string)($merged['pertemuanKe'] ?? ''),
+                (string)($merged['jadwalId'] ?? ''),
+                (string)($merged['hari'] ?? ''),
+                (string)($merged['jamKe'] ?? ''),
+                (string)($merged['waktuMulai'] ?? ''),
+                (string)($merged['waktuSelesai'] ?? ''),
+                (string)($merged['mataPelajaran'] ?? ''),
+                (string)($merged['jenisKegiatan'] ?? ''),
+                !empty($merged['attendanceMode']) ? (string)$merged['attendanceMode'] : null,
+                (string)($merged['tpId'] ?? ''),
+                (string)($merged['tpKode'] ?? ''),
+                (string)($merged['materi'] ?? ''),
+                (string)($merged['kegiatan'] ?? ''),
+                (string)($merged['catatan'] ?? ''),
+                (int)($merged['hadirCount'] ?? 0),
+                (int)($merged['sakitCount'] ?? 0),
+                (int)($merged['izinCount'] ?? 0),
+                (int)($merged['alpaCount'] ?? 0),
+                $createdAt,
+                $updatedAt,
+            ]);
+    } elseif ($entity === 'absensi') {
+        $pdo->prepare("INSERT INTO absensi_siswa (id, tahun_pelajaran, semester, tanggal, kelas, agenda_id, pertemuan_ke, jam_ke, materi, entries_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE tahun_pelajaran=VALUES(tahun_pelajaran), semester=VALUES(semester), tanggal=VALUES(tanggal), kelas=VALUES(kelas), agenda_id=VALUES(agenda_id), pertemuan_ke=VALUES(pertemuan_ke), jam_ke=VALUES(jam_ke), materi=VALUES(materi), entries_json=VALUES(entries_json), updated_at=VALUES(updated_at)")
+            ->execute([
+                $id,
+                normalizeTaPhp($merged['tahunPelajaran'] ?? ''),
+                normalizeSemesterPhp($merged['semester'] ?? ''),
+                (string)($merged['tanggal'] ?? ''),
+                (string)($merged['kelas'] ?? ''),
+                (string)($merged['agendaId'] ?? ''),
+                (string)($merged['pertemuanKe'] ?? ''),
+                (string)($merged['jamKe'] ?? ''),
+                (string)($merged['materi'] ?? ''),
+                encodeJsonObjectPhp($merged['entries'] ?? []),
+                $updatedAt,
+            ]);
+    } elseif ($entity === 'sumatif') {
+        $bobot = (float)($merged['bobot'] ?? 1);
+        $pdo->prepare("INSERT INTO nilai_sumatif (id, tahun_pelajaran, semester, kelas, judul, jenis, tanggal, tp_id, tp_kode, bobot, scores_json, notes_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE tahun_pelajaran=VALUES(tahun_pelajaran), semester=VALUES(semester), kelas=VALUES(kelas), judul=VALUES(judul), jenis=VALUES(jenis), tanggal=VALUES(tanggal), tp_id=VALUES(tp_id), tp_kode=VALUES(tp_kode), bobot=VALUES(bobot), scores_json=VALUES(scores_json), notes_json=VALUES(notes_json), updated_at=VALUES(updated_at)")
+            ->execute([
+                $id,
+                normalizeTaPhp($merged['tahunPelajaran'] ?? ''),
+                normalizeSemesterPhp($merged['semester'] ?? ''),
+                (string)($merged['kelas'] ?? ''),
+                (string)($merged['judul'] ?? ''),
+                (string)($merged['jenis'] ?? 'Sumatif Lingkup Materi'),
+                (string)($merged['tanggal'] ?? ''),
+                (string)($merged['tpId'] ?? ''),
+                (string)($merged['tpKode'] ?? ''),
+                $bobot > 0 ? $bobot : 1,
+                encodeJsonObjectPhp($merged['scores'] ?? []),
+                encodeJsonObjectPhp($merged['notes'] ?? []),
+                $createdAt,
+                $updatedAt,
+            ]);
+    } elseif ($entity === 'asesmen_harian') {
+        $pdo->prepare("INSERT INTO nilai_asesmen_harian (id, agenda_id, tahun_pelajaran, semester, kelas, tanggal, materi, tp_id, tp_kode, scores_json, notes_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE agenda_id=VALUES(agenda_id), tahun_pelajaran=VALUES(tahun_pelajaran), semester=VALUES(semester), kelas=VALUES(kelas), tanggal=VALUES(tanggal), materi=VALUES(materi), tp_id=VALUES(tp_id), tp_kode=VALUES(tp_kode), scores_json=VALUES(scores_json), notes_json=VALUES(notes_json), updated_at=VALUES(updated_at)")
+            ->execute([
+                $id,
+                (string)($merged['agendaId'] ?? $id),
+                normalizeTaPhp($merged['tahunPelajaran'] ?? ''),
+                normalizeSemesterPhp($merged['semester'] ?? ''),
+                (string)($merged['kelas'] ?? ''),
+                (string)($merged['tanggal'] ?? ''),
+                (string)($merged['materi'] ?? ''),
+                (string)($merged['tpId'] ?? ''),
+                (string)($merged['tpKode'] ?? ''),
+                encodeJsonObjectPhp($merged['scores'] ?? []),
+                encodeJsonObjectPhp($merged['notes'] ?? []),
+                $createdAt,
+                $updatedAt,
+            ]);
+    } elseif ($entity === 'rapor') {
+        $pdo->prepare("INSERT INTO nilai_rapor (id, tahun_pelajaran, semester, student_id, student_nis, student_name, kelas, nilai_formatif, nilai_sumatif, nilai_proyek, nilai_sumatif_tp, nilai_praktikum_tp, nilai_sumatif_akhir, nilai_akhir, predikat, capaian_kompetensi, catatan_guru, is_finalized, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE tahun_pelajaran=VALUES(tahun_pelajaran), semester=VALUES(semester), student_id=VALUES(student_id), student_nis=VALUES(student_nis), student_name=VALUES(student_name), kelas=VALUES(kelas), nilai_formatif=VALUES(nilai_formatif), nilai_sumatif=VALUES(nilai_sumatif), nilai_proyek=VALUES(nilai_proyek), nilai_sumatif_tp=VALUES(nilai_sumatif_tp), nilai_praktikum_tp=VALUES(nilai_praktikum_tp), nilai_sumatif_akhir=VALUES(nilai_sumatif_akhir), nilai_akhir=VALUES(nilai_akhir), predikat=VALUES(predikat), capaian_kompetensi=VALUES(capaian_kompetensi), catatan_guru=VALUES(catatan_guru), is_finalized=VALUES(is_finalized), updated_at=VALUES(updated_at)")
+            ->execute([
+                $id,
+                normalizeTaPhp($merged['tahunPelajaran'] ?? ''),
+                normalizeSemesterPhp($merged['semester'] ?? ''),
+                (string)($merged['studentId'] ?? ''),
+                (string)($merged['studentNis'] ?? ''),
+                (string)($merged['studentName'] ?? ''),
+                (string)($merged['kelas'] ?? ''),
+                (float)($merged['nilaiFormatif'] ?? 0),
+                (float)($merged['nilaiSumatif'] ?? 0),
+                (float)($merged['nilaiProyek'] ?? 0),
+                array_key_exists('nilaiSumatifTp', $merged) ? (float)$merged['nilaiSumatifTp'] : (float)($merged['nilaiSumatif'] ?? 0),
+                array_key_exists('nilaiPraktikumTp', $merged) ? (float)$merged['nilaiPraktikumTp'] : (float)($merged['nilaiProyek'] ?? 0),
+                array_key_exists('nilaiSumatifAkhir', $merged) ? (float)$merged['nilaiSumatifAkhir'] : 0,
+                (float)($merged['nilaiAkhir'] ?? 0),
+                substr((string)($merged['predikat'] ?? 'D'), 0, 4),
+                (string)($merged['capaianKompetensi'] ?? ''),
+                (string)($merged['catatanGuru'] ?? ''),
+                !empty($merged['isFinalized']) ? 1 : 0,
+                $updatedAt,
+            ]);
+    }
+
+    $qExist->execute([$id]);
+    $saved = $qExist->fetch();
+    return [
+        'id' => $id,
+        'item' => $saved ? mapAdministrasiRowPhp($entity, $saved) : $merged,
+    ];
 }
 
 function generateId(string $prefix = 'soal'): string {
@@ -959,6 +1502,154 @@ try {
             $cCnt = (int)$pdo->query('SELECT COUNT(*) FROM classes')->fetchColumn();
             http_response_code(201);
             echo json_encode(['ok' => true, 'processed' => $processed, 'totalStudents' => $sCnt, 'totalClasses' => $cCnt]);
+            break;
+        }
+
+        case 'administrasi_health': {
+            echo json_encode([
+                'configured' => true,
+                'connected' => true,
+                'database' => $dbname,
+                'counts' => [
+                    'jadwal' => (int)$pdo->query('SELECT COUNT(*) FROM jadwal_pelajaran')->fetchColumn(),
+                    'tp' => (int)$pdo->query('SELECT COUNT(*) FROM tujuan_pembelajaran')->fetchColumn(),
+                    'agenda' => (int)$pdo->query('SELECT COUNT(*) FROM agenda_harian')->fetchColumn(),
+                    'absensi' => (int)$pdo->query('SELECT COUNT(*) FROM absensi_siswa')->fetchColumn(),
+                    'sumatif' => (int)$pdo->query('SELECT COUNT(*) FROM nilai_sumatif')->fetchColumn(),
+                    'asesmenHarian' => (int)$pdo->query('SELECT COUNT(*) FROM nilai_asesmen_harian')->fetchColumn(),
+                    'rapor' => (int)$pdo->query('SELECT COUNT(*) FROM nilai_rapor')->fetchColumn(),
+                ],
+            ]);
+            break;
+        }
+
+        case 'administrasi_list': {
+            echo json_encode([
+                'configured' => true,
+                'jadwal' => array_map('mapJadwalRowPhp', $pdo->query('SELECT * FROM jadwal_pelajaran')->fetchAll()),
+                'tp' => array_map('mapTpRowPhp', $pdo->query('SELECT * FROM tujuan_pembelajaran')->fetchAll()),
+                'agenda' => array_map('mapAgendaRowPhp', $pdo->query('SELECT * FROM agenda_harian')->fetchAll()),
+                'absensi' => array_map('mapAbsensiRowPhp', $pdo->query('SELECT * FROM absensi_siswa')->fetchAll()),
+                'sumatif' => array_map('mapSumatifRowPhp', $pdo->query('SELECT * FROM nilai_sumatif')->fetchAll()),
+                'asesmenHarian' => array_map('mapAsesmenHarianRowPhp', $pdo->query('SELECT * FROM nilai_asesmen_harian')->fetchAll()),
+                'rapor' => array_map('mapRaporRowPhp', $pdo->query('SELECT * FROM nilai_rapor')->fetchAll()),
+            ], JSON_UNESCAPED_UNICODE);
+            break;
+        }
+
+        case 'administrasi_upsert': {
+            $entity = trim((string)($body['entity'] ?? ''));
+            if (!administrasiEntityTablePhp($entity)) {
+                http_response_code(400);
+                echo json_encode(['error' => 'Parameter entity tidak valid.']);
+                break;
+            }
+            $item = isset($body['item']) && is_array($body['item']) ? $body['item'] : [];
+            $explicitId = isset($body['id']) ? trim((string)$body['id']) : null;
+            $pdo->beginTransaction();
+            try {
+                $saved = upsertAdministrasiPhp($pdo, $entity, $item, $explicitId ?: null, $now);
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                throw $e;
+            }
+            echo json_encode(['ok' => true, 'id' => $saved['id'], 'item' => $saved['item']], JSON_UNESCAPED_UNICODE);
+            break;
+        }
+
+        case 'administrasi_batch': {
+            $ops = isset($body['operations']) && is_array($body['operations']) ? $body['operations'] : [];
+            if (count($ops) === 0) {
+                http_response_code(400);
+                echo json_encode(['error' => 'Daftar operasi batch tidak boleh kosong.']);
+                break;
+            }
+            $results = [];
+            $pdo->beginTransaction();
+            try {
+                foreach ($ops as $op) {
+                    if (!is_array($op)) continue;
+                    $action = strtolower(trim((string)($op['action'] ?? 'upsert')));
+                    $entity = trim((string)($op['entity'] ?? ''));
+                    $cfgEnt = administrasiEntityTablePhp($entity);
+                    if (!$cfgEnt) {
+                        throw new RuntimeException("Entitas batch tidak valid: {$entity}");
+                    }
+                    if ($action === 'delete') {
+                        $delId = trim((string)($op['id'] ?? ''));
+                        if ($delId !== '') {
+                            $pdo->prepare("DELETE FROM `{$cfgEnt['table']}` WHERE id = ?")->execute([$delId]);
+                            $results[] = ['entity' => $entity, 'action' => 'delete', 'id' => $delId];
+                        }
+                    } else {
+                        $item = isset($op['item']) && is_array($op['item']) ? $op['item'] : [];
+                        $explicitId = isset($op['id']) ? trim((string)$op['id']) : null;
+                        $saved = upsertAdministrasiPhp($pdo, $entity, $item, $explicitId ?: null, $now);
+                        $results[] = ['entity' => $entity, 'action' => 'upsert', 'id' => $saved['id'], 'item' => $saved['item']];
+                    }
+                }
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                throw $e;
+            }
+            echo json_encode(['ok' => true, 'results' => $results], JSON_UNESCAPED_UNICODE);
+            break;
+        }
+
+        case 'administrasi_delete': {
+            $entity = trim((string)($body['entity'] ?? ''));
+            $id = trim((string)($body['id'] ?? ''));
+            $cfgEnt = administrasiEntityTablePhp($entity);
+            if (!$cfgEnt || $id === '') {
+                http_response_code(400);
+                echo json_encode(['error' => 'Parameter entity dan id wajib diisi.']);
+                break;
+            }
+            $pdo->prepare("DELETE FROM `{$cfgEnt['table']}` WHERE id = ?")->execute([$id]);
+            echo json_encode(['ok' => true, 'id' => $id]);
+            break;
+        }
+
+        case 'administrasi_bulk': {
+            $entityMap = [
+                'jadwal' => $body['jadwal'] ?? [],
+                'tp' => $body['tp'] ?? [],
+                'agenda' => $body['agenda'] ?? [],
+                'absensi' => $body['absensi'] ?? [],
+                'sumatif' => $body['sumatif'] ?? [],
+                'asesmen_harian' => $body['asesmenHarian'] ?? [],
+                'rapor' => $body['rapor'] ?? [],
+            ];
+            $processed = [
+                'jadwal' => 0,
+                'tp' => 0,
+                'agenda' => 0,
+                'absensi' => 0,
+                'sumatif' => 0,
+                'asesmenHarian' => 0,
+                'rapor' => 0,
+            ];
+            $pdo->beginTransaction();
+            try {
+                foreach ($entityMap as $ent => $list) {
+                    if (!is_array($list)) continue;
+                    foreach ($list as $item) {
+                        if (!is_array($item)) continue;
+                        $explicitId = isset($item['id']) ? trim((string)$item['id']) : null;
+                        upsertAdministrasiPhp($pdo, $ent, $item, $explicitId ?: null, $now);
+                        $statKey = $ent === 'asesmen_harian' ? 'asesmenHarian' : $ent;
+                        $processed[$statKey]++;
+                    }
+                }
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                throw $e;
+            }
+            http_response_code(201);
+            echo json_encode(['ok' => true, 'processed' => $processed], JSON_UNESCAPED_UNICODE);
             break;
         }
 

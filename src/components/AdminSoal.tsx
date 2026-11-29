@@ -66,6 +66,7 @@ interface AdminSoalProps {
   soalAdminToken?: string | null;
   onSetSoalAdminToken?: (token: string | null) => void;
   onRefreshSoal?: () => Promise<void>;
+  mysqlTpList?: TujuanPembelajaranItem[];
   onPreviewSet: (set: SoalSet) => void;
   onFirestoreError?: (error: unknown, op: 'create' | 'update' | 'delete' | 'list' | 'get' | 'write', path: string) => void;
 }
@@ -308,6 +309,7 @@ export default function AdminSoal({
   soalAdminToken = null,
   onSetSoalAdminToken,
   onRefreshSoal,
+  mysqlTpList,
   onPreviewSet,
   onFirestoreError,
 }: AdminSoalProps) {
@@ -322,15 +324,25 @@ export default function AdminSoal({
   const [duplicatingSetId, setDuplicatingSetId] = useState<string | null>(null);
 
   useEffect(() => {
-    const unsubTp = onSnapshot(
-      collection(db, 'tujuan_pembelajaran'),
-      (snap) => {
-        setAllTp(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as TujuanPembelajaranItem)));
-      },
-      (err) => {
-        onFirestoreError?.(err, 'list', 'tujuan_pembelajaran');
-      }
-    );
+    if (mysqlTpList !== undefined) {
+      setAllTp(mysqlTpList);
+    }
+  }, [mysqlTpList]);
+
+  useEffect(() => {
+    const unsubs: (() => void)[] = [];
+    if (mysqlTpList === undefined) {
+      const unsubTp = onSnapshot(
+        collection(db, 'tujuan_pembelajaran'),
+        (snap) => {
+          setAllTp(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as TujuanPembelajaranItem)));
+        },
+        (err) => {
+          onFirestoreError?.(err, 'list', 'tujuan_pembelajaran');
+        }
+      );
+      unsubs.push(unsubTp);
+    }
     const unsubLinks = onSnapshot(
       doc(db, 'app_settings', 'soal_set_tp_links'),
       (snap) => {
@@ -345,11 +357,11 @@ export default function AdminSoal({
         onFirestoreError?.(err, 'get', 'app_settings/soal_set_tp_links');
       }
     );
+    unsubs.push(unsubLinks);
     return () => {
-      unsubTp();
-      unsubLinks();
+      unsubs.forEach((u) => u());
     };
-  }, [onFirestoreError]);
+  }, [onFirestoreError, mysqlTpList !== undefined]);
 
   const tpList = useMemo(
     () =>

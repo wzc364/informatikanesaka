@@ -87,6 +87,18 @@ import {
 } from '../administrasiTypes';
 import { SoalQuestion, SoalSet, SoalSetType } from '../types';
 import { AsesmenHarianSoalLink, SoalSetTpLink } from '../soalExportUtils';
+import {
+  AdministrasiAuthError,
+  AdministrasiDbStatus,
+  AdministrasiMysqlBundle,
+  FirestoreAdministrasiCountSummary,
+  administrasiBatch,
+  administrasiDelete,
+  administrasiUpsert,
+  countFirestoreAdministrasiDocs,
+  deleteAllFirestoreAdministrasiDocs,
+  migrateAllFirestoreAdministrasiToMysql,
+} from '../administrasiApi';
 
 import ImportAssessmentToNilaiModal from './ImportAssessmentToNilaiModal';
 import { isSoalAssessment } from '../scoreUtils';
@@ -107,6 +119,11 @@ interface AdminAdministrasiProps {
   } | null;
   onNavigateTab?: (tab: 'student_management' | 'settings' | 'materials') => void;
   onOpenStudentDetail?: (student: ScopedStudent) => void;
+  administrasiDbStatus?: AdministrasiDbStatus;
+  mysqlAdministrasiData?: AdministrasiMysqlBundle;
+  soalAdminToken?: string | null;
+  onRefreshAdministrasi?: () => Promise<any>;
+  onRequireMysqlAuth?: () => void;
   onFirestoreError?: (
     error: unknown,
     op: 'create' | 'update' | 'delete' | 'list' | 'get' | 'write',
@@ -153,8 +170,14 @@ export default function AdminAdministrasi({
   navigationRequest,
   onNavigateTab,
   onOpenStudentDetail,
+  administrasiDbStatus,
+  mysqlAdministrasiData,
+  soalAdminToken,
+  onRefreshAdministrasi,
+  onRequireMysqlAuth,
   onFirestoreError,
 }: AdminAdministrasiProps) {
+  const useMysql = Boolean(administrasiDbStatus?.connected);
   const effectiveJadwalSettings = useMemo(
     () => normalizeJadwalScheduleSettings(jadwalSettings),
     [jadwalSettings]
@@ -192,78 +215,115 @@ export default function AdminAdministrasi({
     onFirestoreErrorRef.current = onFirestoreError;
   }, [onFirestoreError]);
 
+  const [firestoreCountInfo, setFirestoreCountInfo] = useState<FirestoreAdministrasiCountSummary | null>(null);
+  const [isCheckingFirestoreCounts, setIsCheckingFirestoreCounts] = useState(false);
+  const [isMigratingToMysql, setIsMigratingToMysql] = useState(false);
+  const [isDeletingFirestoreOnly, setIsDeletingFirestoreOnly] = useState(false);
+  const [confirmDeleteFirestoreOnly, setConfirmDeleteFirestoreOnly] = useState(false);
+  const [migrationProgressText, setMigrationProgressText] = useState<string | null>(null);
+
+  const refreshFirestoreAdminCounts = async () => {
+    setIsCheckingFirestoreCounts(true);
+    try {
+      const summary = await countFirestoreAdministrasiDocs(db);
+      setFirestoreCountInfo(summary);
+    } catch {
+      // Ignore count check errors if Firestore rules block or offline
+    } finally {
+      setIsCheckingFirestoreCounts(false);
+    }
+  };
+
+  useEffect(() => {
+    refreshFirestoreAdminCounts();
+  }, []);
+
+  useEffect(() => {
+    if (useMysql && mysqlAdministrasiData) {
+      setAllJadwal(mysqlAdministrasiData.jadwal);
+      setAllTp(mysqlAdministrasiData.tp);
+      setAllAgenda(mysqlAdministrasiData.agenda);
+      setAllAbsensi(mysqlAdministrasiData.absensi);
+      setAllSumatif(mysqlAdministrasiData.sumatif);
+      setAllAsesmenHarian(mysqlAdministrasiData.asesmenHarian);
+      setAllRapor(mysqlAdministrasiData.rapor);
+    }
+  }, [useMysql, mysqlAdministrasiData]);
+
   useEffect(() => {
     const unsubs: (() => void)[] = [];
 
-    unsubs.push(
-      onSnapshot(
-        collection(db, 'jadwal_pelajaran'),
-        (snap) => {
-          setAllJadwal(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
-        },
-        (err) => onFirestoreErrorRef.current?.(err, 'list', 'jadwal_pelajaran')
-      )
-    );
+    if (!useMysql && !administrasiDbStatus?.loading) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'jadwal_pelajaran'),
+          (snap) => {
+            setAllJadwal(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+          },
+          (err) => onFirestoreErrorRef.current?.(err, 'list', 'jadwal_pelajaran')
+        )
+      );
 
-    unsubs.push(
-      onSnapshot(
-        collection(db, 'tujuan_pembelajaran'),
-        (snap) => {
-          setAllTp(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
-        },
-        (err) => onFirestoreErrorRef.current?.(err, 'list', 'tujuan_pembelajaran')
-      )
-    );
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'tujuan_pembelajaran'),
+          (snap) => {
+            setAllTp(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+          },
+          (err) => onFirestoreErrorRef.current?.(err, 'list', 'tujuan_pembelajaran')
+        )
+      );
 
-    unsubs.push(
-      onSnapshot(
-        collection(db, 'agenda_harian'),
-        (snap) => {
-          setAllAgenda(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
-        },
-        (err) => onFirestoreErrorRef.current?.(err, 'list', 'agenda_harian')
-      )
-    );
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'agenda_harian'),
+          (snap) => {
+            setAllAgenda(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+          },
+          (err) => onFirestoreErrorRef.current?.(err, 'list', 'agenda_harian')
+        )
+      );
 
-    unsubs.push(
-      onSnapshot(
-        collection(db, 'absensi_siswa'),
-        (snap) => {
-          setAllAbsensi(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
-        },
-        (err) => onFirestoreErrorRef.current?.(err, 'list', 'absensi_siswa')
-      )
-    );
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'absensi_siswa'),
+          (snap) => {
+            setAllAbsensi(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+          },
+          (err) => onFirestoreErrorRef.current?.(err, 'list', 'absensi_siswa')
+        )
+      );
 
-    unsubs.push(
-      onSnapshot(
-        collection(db, 'nilai_sumatif'),
-        (snap) => {
-          setAllSumatif(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
-        },
-        (err) => onFirestoreErrorRef.current?.(err, 'list', 'nilai_sumatif')
-      )
-    );
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'nilai_sumatif'),
+          (snap) => {
+            setAllSumatif(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+          },
+          (err) => onFirestoreErrorRef.current?.(err, 'list', 'nilai_sumatif')
+        )
+      );
 
-    unsubs.push(
-      onSnapshot(
-        collection(db, 'nilai_asesmen_harian'),
-        (snap) => {
-          setAllAsesmenHarian(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
-        },
-        (err) => onFirestoreErrorRef.current?.(err, 'list', 'nilai_asesmen_harian')
-      )
-    );
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'nilai_asesmen_harian'),
+          (snap) => {
+            setAllAsesmenHarian(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+          },
+          (err) => onFirestoreErrorRef.current?.(err, 'list', 'nilai_asesmen_harian')
+        )
+      );
 
-    unsubs.push(
-      onSnapshot(
-        collection(db, 'nilai_rapor'),
-        (snap) => {
-          setAllRapor(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
-        },
-        (err) => onFirestoreErrorRef.current?.(err, 'list', 'nilai_rapor')
-      )
-    );
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'nilai_rapor'),
+          (snap) => {
+            setAllRapor(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+          },
+          (err) => onFirestoreErrorRef.current?.(err, 'list', 'nilai_rapor')
+        )
+      );
+    }
 
     unsubs.push(
       onSnapshot(
@@ -314,10 +374,93 @@ export default function AdminAdministrasi({
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, []);
+  }, [useMysql, administrasiDbStatus?.loading]);
 
   const showNotice = (type: 'success' | 'error' | 'info', message: string) => {
     setNotice({ type, message });
+  };
+
+  const requireMysqlWriteToken = (): string | null => {
+    if (!useMysql) return null;
+    if (!soalAdminToken) {
+      onRequireMysqlAuth?.();
+      showNotice(
+        'info',
+        'Masukkan passcode admin MySQL terlebih dahulu untuk menyimpan perubahan ke nesj8697_digilab.'
+      );
+      return null;
+    }
+    return soalAdminToken;
+  };
+
+  const handleAdministrasiWriteError = (
+    err: unknown,
+    fallbackMsg: string,
+    fsOp: 'create' | 'update' | 'delete' | 'list' | 'get' | 'write',
+    fsPath: string
+  ) => {
+    if (err instanceof AdministrasiAuthError) {
+      onRequireMysqlAuth?.();
+      showNotice('info', 'Sesi admin MySQL habis. Masukkan ulang passcode admin.');
+      return;
+    }
+    if (!useMysql) {
+      onFirestoreError?.(err, fsOp, fsPath);
+    }
+    showNotice('error', (err as any)?.message || fallbackMsg);
+  };
+
+  const handleMigrateAdministrasiToMysql = async () => {
+    if (!useMysql) {
+      showNotice('error', 'Koneksi ke MySQL nesj8697_digilab belum aktif.');
+      return;
+    }
+    const token = requireMysqlWriteToken();
+    if (!token) return;
+    setIsMigratingToMysql(true);
+    setMigrationProgressText('Memulai proses migrasi Administrasi Pembelajaran...');
+    try {
+      const result = await migrateAllFirestoreAdministrasiToMysql(
+        db,
+        token,
+        (msg) => setMigrationProgressText(msg)
+      );
+      await onRefreshAdministrasi?.();
+      await refreshFirestoreAdminCounts();
+      showNotice(
+        'success',
+        result.migratedTotal > 0
+          ? `Berhasil memindahkan ${result.migratedTotal} data (Jadwal: ${result.byEntity.jadwal}, TP: ${result.byEntity.tp}, Agenda: ${result.byEntity.agenda}, Absensi: ${result.byEntity.absensi}, Nilai Sumatif: ${result.byEntity.sumatif}, Asesmen Harian: ${result.byEntity.asesmenHarian}, Rapor: ${result.byEntity.rapor}) ke MySQL nesj8697_digilab & menghapus ${result.deletedTotal} dokumen dari Firestore!`
+          : 'Tidak ada dokumen Kelola Administrasi yang tersisa di Firestore.'
+      );
+    } catch (err: any) {
+      handleAdministrasiWriteError(
+        err,
+        'Gagal memindahkan data Kelola Administrasi ke MySQL.',
+        'write',
+        'administrasi'
+      );
+    } finally {
+      setIsMigratingToMysql(false);
+      setMigrationProgressText(null);
+    }
+  };
+
+  const handleDeleteLeftoverFirestoreAdmin = async () => {
+    setIsDeletingFirestoreOnly(true);
+    try {
+      const deleted = await deleteAllFirestoreAdministrasiDocs(db);
+      await refreshFirestoreAdminCounts();
+      setConfirmDeleteFirestoreOnly(false);
+      showNotice(
+        'success',
+        `${deleted} dokumen Kelola Administrasi Pembelajaran berhasil dihapus dari Firestore.`
+      );
+    } catch (err: any) {
+      showNotice('error', err?.message || 'Gagal menghapus sisa dokumen di Firestore.');
+    } finally {
+      setIsDeletingFirestoreOnly(false);
+    }
   };
 
   useEffect(() => {
@@ -684,29 +827,61 @@ export default function AdminAdministrasi({
       updatedAt: new Date().toISOString(),
     };
     try {
-      if (editingJadwalId) {
-        await updateDoc(doc(db, 'jadwal_pelajaran', editingJadwalId), payload);
-        showNotice('success', jadwalForm.isBreak ? 'Jam istirahat diperbarui.' : 'Jadwal pelajaran berhasil diperbarui.');
+      if (useMysql) {
+        const token = requireMysqlWriteToken();
+        if (!token) return;
+        const nowIso = new Date().toISOString();
+        await administrasiUpsert(
+          token,
+          'jadwal',
+          {
+            ...payload,
+            ...(editingJadwalId ? { id: editingJadwalId } : { createdAt: nowIso }),
+          },
+          editingJadwalId || undefined
+        );
+        await onRefreshAdministrasi?.();
+        showNotice(
+          'success',
+          editingJadwalId
+            ? jadwalForm.isBreak
+              ? 'Jam istirahat diperbarui.'
+              : 'Jadwal pelajaran berhasil diperbarui.'
+            : jadwalForm.isBreak
+            ? 'Jam istirahat berhasil ditambahkan.'
+            : 'Jadwal pelajaran baru berhasil ditambahkan.'
+        );
       } else {
-        await addDoc(collection(db, 'jadwal_pelajaran'), {
-          ...payload,
-          createdAt: new Date().toISOString(),
-        });
-        showNotice('success', jadwalForm.isBreak ? 'Jam istirahat berhasil ditambahkan.' : 'Jadwal pelajaran baru berhasil ditambahkan.');
+        if (editingJadwalId) {
+          await updateDoc(doc(db, 'jadwal_pelajaran', editingJadwalId), payload);
+          showNotice('success', jadwalForm.isBreak ? 'Jam istirahat diperbarui.' : 'Jadwal pelajaran berhasil diperbarui.');
+        } else {
+          await addDoc(collection(db, 'jadwal_pelajaran'), {
+            ...payload,
+            createdAt: new Date().toISOString(),
+          });
+          showNotice('success', jadwalForm.isBreak ? 'Jam istirahat berhasil ditambahkan.' : 'Jadwal pelajaran baru berhasil ditambahkan.');
+        }
       }
       setIsJadwalModalOpen(false);
     } catch (err) {
-      onFirestoreError?.(err, 'write', 'jadwal_pelajaran');
-      showNotice('error', 'Gagal menyimpan jadwal pelajaran.');
+      handleAdministrasiWriteError(err, 'Gagal menyimpan jadwal pelajaran.', 'write', 'jadwal_pelajaran');
     }
   };
 
   const handleDeleteJadwal = async (id: string) => {
     try {
-      await deleteDoc(doc(db, 'jadwal_pelajaran', id));
+      if (useMysql) {
+        const token = requireMysqlWriteToken();
+        if (!token) return;
+        await administrasiDelete(token, 'jadwal', id);
+        await onRefreshAdministrasi?.();
+      } else {
+        await deleteDoc(doc(db, 'jadwal_pelajaran', id));
+      }
       showNotice('success', 'Jadwal pelajaran dihapus.');
     } catch (err) {
-      onFirestoreError?.(err, 'delete', `jadwal_pelajaran/${id}`);
+      handleAdministrasiWriteError(err, 'Gagal menghapus jadwal pelajaran.', 'delete', `jadwal_pelajaran/${id}`);
     }
   };
 
@@ -724,43 +899,101 @@ export default function AdminAdministrasi({
 
     const now = new Date().toISOString();
     try {
-      if (existingTargetItem) {
-        await Promise.all([
-          updateDoc(doc(db, 'jadwal_pelajaran', sourceItem.id), {
-            hari: existingTargetItem.hari,
-            jamKe: existingTargetItem.jamKe,
-            waktuMulai: existingTargetItem.waktuMulai,
-            waktuSelesai: existingTargetItem.waktuSelesai,
-            updatedAt: now,
-          }),
-          updateDoc(doc(db, 'jadwal_pelajaran', existingTargetItem.id), {
-            hari: sourceItem.hari,
-            jamKe: sourceItem.jamKe,
-            waktuMulai: sourceItem.waktuMulai,
-            waktuSelesai: sourceItem.waktuSelesai,
-            updatedAt: now,
-          }),
-        ]);
-        showNotice('success', `Jadwal Kelas ${sourceItem.kelas} ditukar dengan Kelas ${existingTargetItem.kelas}.`);
+      if (useMysql) {
+        const token = requireMysqlWriteToken();
+        if (!token) return;
+        if (existingTargetItem) {
+          await administrasiBatch(token, [
+            {
+              action: 'upsert',
+              entity: 'jadwal',
+              id: sourceItem.id,
+              item: {
+                id: sourceItem.id,
+                hari: existingTargetItem.hari,
+                jamKe: existingTargetItem.jamKe,
+                waktuMulai: existingTargetItem.waktuMulai,
+                waktuSelesai: existingTargetItem.waktuSelesai,
+                updatedAt: now,
+              },
+            },
+            {
+              action: 'upsert',
+              entity: 'jadwal',
+              id: existingTargetItem.id,
+              item: {
+                id: existingTargetItem.id,
+                hari: sourceItem.hari,
+                jamKe: sourceItem.jamKe,
+                waktuMulai: sourceItem.waktuMulai,
+                waktuSelesai: sourceItem.waktuSelesai,
+                updatedAt: now,
+              },
+            },
+          ]);
+          await onRefreshAdministrasi?.();
+          showNotice('success', `Jadwal Kelas ${sourceItem.kelas} ditukar dengan Kelas ${existingTargetItem.kelas}.`);
+        } else {
+          const range = parseSlotRange(sourceItem.jamKe);
+          const span = Math.max(0, range.to - range.from);
+          const newFrom = targetSlotNum;
+          const newTo = targetSlotNum + span;
+          const times = getSlotRangeTimes(targetHari, newFrom, newTo);
+          const newJamKe = newFrom === newTo ? String(newFrom) : `${newFrom}-${newTo}`;
+          await administrasiUpsert(
+            token,
+            'jadwal',
+            {
+              id: sourceItem.id,
+              hari: targetHari,
+              jamKe: newJamKe,
+              waktuMulai: times.mulai,
+              waktuSelesai: times.selesai,
+              updatedAt: now,
+            },
+            sourceItem.id
+          );
+          await onRefreshAdministrasi?.();
+          showNotice('success', `Jadwal Kelas ${sourceItem.kelas} dipindahkan ke ${targetHari} Jam ${newJamKe}.`);
+        }
       } else {
-        const range = parseSlotRange(sourceItem.jamKe);
-        const span = Math.max(0, range.to - range.from);
-        const newFrom = targetSlotNum;
-        const newTo = targetSlotNum + span;
-        const times = getSlotRangeTimes(targetHari, newFrom, newTo);
-        const newJamKe = newFrom === newTo ? String(newFrom) : `${newFrom}-${newTo}`;
-        await updateDoc(doc(db, 'jadwal_pelajaran', sourceItem.id), {
-          hari: targetHari,
-          jamKe: newJamKe,
-          waktuMulai: times.mulai,
-          waktuSelesai: times.selesai,
-          updatedAt: now,
-        });
-        showNotice('success', `Jadwal Kelas ${sourceItem.kelas} dipindahkan ke ${targetHari} Jam ${newJamKe}.`);
+        if (existingTargetItem) {
+          await Promise.all([
+            updateDoc(doc(db, 'jadwal_pelajaran', sourceItem.id), {
+              hari: existingTargetItem.hari,
+              jamKe: existingTargetItem.jamKe,
+              waktuMulai: existingTargetItem.waktuMulai,
+              waktuSelesai: existingTargetItem.waktuSelesai,
+              updatedAt: now,
+            }),
+            updateDoc(doc(db, 'jadwal_pelajaran', existingTargetItem.id), {
+              hari: sourceItem.hari,
+              jamKe: sourceItem.jamKe,
+              waktuMulai: sourceItem.waktuMulai,
+              waktuSelesai: sourceItem.waktuSelesai,
+              updatedAt: now,
+            }),
+          ]);
+          showNotice('success', `Jadwal Kelas ${sourceItem.kelas} ditukar dengan Kelas ${existingTargetItem.kelas}.`);
+        } else {
+          const range = parseSlotRange(sourceItem.jamKe);
+          const span = Math.max(0, range.to - range.from);
+          const newFrom = targetSlotNum;
+          const newTo = targetSlotNum + span;
+          const times = getSlotRangeTimes(targetHari, newFrom, newTo);
+          const newJamKe = newFrom === newTo ? String(newFrom) : `${newFrom}-${newTo}`;
+          await updateDoc(doc(db, 'jadwal_pelajaran', sourceItem.id), {
+            hari: targetHari,
+            jamKe: newJamKe,
+            waktuMulai: times.mulai,
+            waktuSelesai: times.selesai,
+            updatedAt: now,
+          });
+          showNotice('success', `Jadwal Kelas ${sourceItem.kelas} dipindahkan ke ${targetHari} Jam ${newJamKe}.`);
+        }
       }
     } catch (err) {
-      onFirestoreError?.(err, 'update', 'jadwal_pelajaran');
-      showNotice('error', 'Gagal memindahkan jadwal.');
+      handleAdministrasiWriteError(err, 'Gagal memindahkan jadwal.', 'update', 'jadwal_pelajaran');
     }
   };
 
@@ -877,20 +1110,38 @@ export default function AdminAdministrasi({
       updatedAt: new Date().toISOString(),
     };
     try {
-      if (editingTpId) {
-        await updateDoc(doc(db, 'tujuan_pembelajaran', editingTpId), payload);
-        showNotice('success', 'Tujuan Pembelajaran berhasil diperbarui.');
+      if (useMysql) {
+        const token = requireMysqlWriteToken();
+        if (!token) return;
+        await administrasiUpsert(
+          token,
+          'tp',
+          {
+            ...payload,
+            ...(editingTpId ? { id: editingTpId } : { createdAt: new Date().toISOString() }),
+          },
+          editingTpId || undefined
+        );
+        await onRefreshAdministrasi?.();
+        showNotice(
+          'success',
+          editingTpId ? 'Tujuan Pembelajaran berhasil diperbarui.' : 'Tujuan Pembelajaran baru berhasil ditambahkan.'
+        );
       } else {
-        await addDoc(collection(db, 'tujuan_pembelajaran'), {
-          ...payload,
-          createdAt: new Date().toISOString(),
-        });
-        showNotice('success', 'Tujuan Pembelajaran baru berhasil ditambahkan.');
+        if (editingTpId) {
+          await updateDoc(doc(db, 'tujuan_pembelajaran', editingTpId), payload);
+          showNotice('success', 'Tujuan Pembelajaran berhasil diperbarui.');
+        } else {
+          await addDoc(collection(db, 'tujuan_pembelajaran'), {
+            ...payload,
+            createdAt: new Date().toISOString(),
+          });
+          showNotice('success', 'Tujuan Pembelajaran baru berhasil ditambahkan.');
+        }
       }
       setIsTpModalOpen(false);
     } catch (err) {
-      onFirestoreError?.(err, 'write', 'tujuan_pembelajaran');
-      showNotice('error', 'Gagal menyimpan Tujuan Pembelajaran.');
+      handleAdministrasiWriteError(err, 'Gagal menyimpan Tujuan Pembelajaran.', 'write', 'tujuan_pembelajaran');
     }
   };
 
@@ -900,22 +1151,44 @@ export default function AdminAdministrasi({
   ) => {
     const nextVal = !Boolean(tp[field]);
     try {
-      await updateDoc(doc(db, 'tujuan_pembelajaran', tp.id), {
-        [field]: nextVal,
-        updatedAt: new Date().toISOString(),
-      });
+      if (useMysql) {
+        const token = requireMysqlWriteToken();
+        if (!token) return;
+        await administrasiUpsert(
+          token,
+          'tp',
+          {
+            id: tp.id,
+            [field]: nextVal,
+            updatedAt: new Date().toISOString(),
+          },
+          tp.id
+        );
+        await onRefreshAdministrasi?.();
+      } else {
+        await updateDoc(doc(db, 'tujuan_pembelajaran', tp.id), {
+          [field]: nextVal,
+          updatedAt: new Date().toISOString(),
+        });
+      }
     } catch (err) {
-      onFirestoreError?.(err, 'update', `tujuan_pembelajaran/${tp.id}`);
-      showNotice('error', 'Gagal mengubah status penilaian TP.');
+      handleAdministrasiWriteError(err, 'Gagal mengubah status penilaian TP.', 'update', `tujuan_pembelajaran/${tp.id}`);
     }
   };
 
   const handleDeleteTp = async (id: string) => {
     try {
-      await deleteDoc(doc(db, 'tujuan_pembelajaran', id));
+      if (useMysql) {
+        const token = requireMysqlWriteToken();
+        if (!token) return;
+        await administrasiDelete(token, 'tp', id);
+        await onRefreshAdministrasi?.();
+      } else {
+        await deleteDoc(doc(db, 'tujuan_pembelajaran', id));
+      }
       showNotice('success', 'Tujuan Pembelajaran dihapus.');
     } catch (err) {
-      onFirestoreError?.(err, 'delete', `tujuan_pembelajaran/${id}`);
+      handleAdministrasiWriteError(err, 'Gagal menghapus Tujuan Pembelajaran.', 'delete', `tujuan_pembelajaran/${id}`);
     }
   };
 
@@ -964,24 +1237,42 @@ export default function AdminAdministrasi({
     ];
     try {
       const existingCodes = new Set(tpList.map((t) => t.kodeTp));
-      let added = 0;
-      for (const item of starterItems) {
-        if (existingCodes.has(item.kodeTp)) continue;
-        await addDoc(collection(db, 'tujuan_pembelajaran'), {
-          ...item,
-          tahunPelajaran: activeTahunPelajaran,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        });
-        added++;
-      }
-      if (added > 0) {
-        showNotice('success', `${added} Tujuan Pembelajaran Informatika berhasil ditambahkan untuk TA ${activeTahunPelajaran}.`);
-      } else {
+      const toAdd = starterItems.filter((item) => !existingCodes.has(item.kodeTp));
+      if (toAdd.length === 0) {
         showNotice('info', 'Semua template Tujuan Pembelajaran sudah ada pada tahun pelajaran ini.');
+        return;
       }
+      const nowIso = new Date().toISOString();
+      if (useMysql) {
+        const token = requireMysqlWriteToken();
+        if (!token) return;
+        await administrasiBatch(
+          token,
+          toAdd.map((item) => ({
+            action: 'upsert',
+            entity: 'tp',
+            item: {
+              ...item,
+              tahunPelajaran: activeTahunPelajaran,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+          }))
+        );
+        await onRefreshAdministrasi?.();
+      } else {
+        for (const item of toAdd) {
+          await addDoc(collection(db, 'tujuan_pembelajaran'), {
+            ...item,
+            tahunPelajaran: activeTahunPelajaran,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
+      }
+      showNotice('success', `${toAdd.length} Tujuan Pembelajaran Informatika berhasil ditambahkan untuk TA ${activeTahunPelajaran}.`);
     } catch (err) {
-      onFirestoreError?.(err, 'create', 'tujuan_pembelajaran');
+      handleAdministrasiWriteError(err, 'Gagal menambahkan template Tujuan Pembelajaran.', 'create', 'tujuan_pembelajaran');
     }
   };
 
@@ -1267,38 +1558,89 @@ export default function AdminAdministrasi({
     };
     try {
       let savedAgendaId = editingAgendaId || '';
-      if (editingAgendaId) {
-        await updateDoc(doc(db, 'agenda_harian', editingAgendaId), payload);
-      } else {
-        const newDocRef = await addDoc(collection(db, 'agenda_harian'), {
-          ...payload,
-          createdAt: nowIso,
-        });
-        savedAgendaId = newDocRef.id;
-      }
+      if (useMysql) {
+        const token = requireMysqlWriteToken();
+        if (!token) return;
+        if (!savedAgendaId) {
+          savedAgendaId = `agd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+        }
+        const ops: Array<{ action: 'upsert'; entity: 'agenda' | 'absensi'; id: string; item: any }> = [
+          {
+            action: 'upsert',
+            entity: 'agenda',
+            id: savedAgendaId,
+            item: {
+              ...payload,
+              id: savedAgendaId,
+              ...(editingAgendaId ? {} : { createdAt: nowIso }),
+            },
+          },
+        ];
 
-      if (effectiveAttendanceMode === 'all_present' && targetKelas && targetStudents.length > 0) {
-        const existingAbsensi = absensiList.find((a) => a.agendaId === savedAgendaId);
-        const absensiDocId =
-          existingAbsensi?.id ||
-          `${slugifyTermPart(activeTahunPelajaran)}__${activeSemester}__agenda_${savedAgendaId}`;
-        const allPresentEntries: Record<string, AbsensiStudentEntry> = {};
-        targetStudents.forEach((s) => {
-          allPresentEntries[s.id] = { status: 'H', catatan: '' };
-        });
-        await setDoc(doc(db, 'absensi_siswa', absensiDocId), {
-          id: absensiDocId,
-          agendaId: savedAgendaId,
-          tahunPelajaran: activeTahunPelajaran,
-          semester: activeSemester,
-          tanggal: payload.tanggal,
-          kelas: targetKelas,
-          pertemuanKe: payload.pertemuanKe,
-          jamKe: payload.jamKe,
-          materi: payload.materi,
-          entries: allPresentEntries,
-          updatedAt: nowIso,
-        });
+        if (effectiveAttendanceMode === 'all_present' && targetKelas && targetStudents.length > 0) {
+          const existingAbsensi = absensiList.find((a) => a.agendaId === savedAgendaId);
+          const absensiDocId =
+            existingAbsensi?.id ||
+            `${slugifyTermPart(activeTahunPelajaran)}__${activeSemester}__agenda_${savedAgendaId}`;
+          const allPresentEntries: Record<string, AbsensiStudentEntry> = {};
+          targetStudents.forEach((s) => {
+            allPresentEntries[s.id] = { status: 'H', catatan: '' };
+          });
+          ops.push({
+            action: 'upsert',
+            entity: 'absensi',
+            id: absensiDocId,
+            item: {
+              id: absensiDocId,
+              agendaId: savedAgendaId,
+              tahunPelajaran: activeTahunPelajaran,
+              semester: activeSemester,
+              tanggal: payload.tanggal,
+              kelas: targetKelas,
+              pertemuanKe: payload.pertemuanKe,
+              jamKe: payload.jamKe,
+              materi: payload.materi,
+              entries: allPresentEntries,
+              updatedAt: nowIso,
+            },
+          });
+        }
+        await administrasiBatch(token, ops);
+        await onRefreshAdministrasi?.();
+      } else {
+        if (editingAgendaId) {
+          await updateDoc(doc(db, 'agenda_harian', editingAgendaId), payload);
+        } else {
+          const newDocRef = await addDoc(collection(db, 'agenda_harian'), {
+            ...payload,
+            createdAt: nowIso,
+          });
+          savedAgendaId = newDocRef.id;
+        }
+
+        if (effectiveAttendanceMode === 'all_present' && targetKelas && targetStudents.length > 0) {
+          const existingAbsensi = absensiList.find((a) => a.agendaId === savedAgendaId);
+          const absensiDocId =
+            existingAbsensi?.id ||
+            `${slugifyTermPart(activeTahunPelajaran)}__${activeSemester}__agenda_${savedAgendaId}`;
+          const allPresentEntries: Record<string, AbsensiStudentEntry> = {};
+          targetStudents.forEach((s) => {
+            allPresentEntries[s.id] = { status: 'H', catatan: '' };
+          });
+          await setDoc(doc(db, 'absensi_siswa', absensiDocId), {
+            id: absensiDocId,
+            agendaId: savedAgendaId,
+            tahunPelajaran: activeTahunPelajaran,
+            semester: activeSemester,
+            tanggal: payload.tanggal,
+            kelas: targetKelas,
+            pertemuanKe: payload.pertemuanKe,
+            jamKe: payload.jamKe,
+            materi: payload.materi,
+            entries: allPresentEntries,
+            updatedAt: nowIso,
+          });
+        }
       }
 
       if (editingAgendaId) {
@@ -1326,17 +1668,23 @@ export default function AdminAdministrasi({
       }
       setIsAgendaModalOpen(false);
     } catch (err) {
-      onFirestoreError?.(err, 'write', 'agenda_harian');
-      showNotice('error', 'Gagal menyimpan agenda harian.');
+      handleAdministrasiWriteError(err, 'Gagal menyimpan agenda harian.', 'write', 'agenda_harian');
     }
   };
 
   const handleDeleteAgenda = async (id: string) => {
     try {
-      await deleteDoc(doc(db, 'agenda_harian', id));
+      if (useMysql) {
+        const token = requireMysqlWriteToken();
+        if (!token) return;
+        await administrasiDelete(token, 'agenda', id);
+        await onRefreshAdministrasi?.();
+      } else {
+        await deleteDoc(doc(db, 'agenda_harian', id));
+      }
       showNotice('success', 'Agenda harian dihapus.');
     } catch (err) {
-      onFirestoreError?.(err, 'delete', `agenda_harian/${id}`);
+      handleAdministrasiWriteError(err, 'Gagal menghapus agenda harian.', 'delete', `agenda_harian/${id}`);
     }
   };
 
@@ -1584,8 +1932,7 @@ export default function AdminAdministrasi({
 
     try {
       const nowIso = new Date().toISOString();
-      // 1. Save attendance record linked to agendaId
-      await setDoc(doc(db, 'absensi_siswa', docId), {
+      const absensiPayload = {
         id: docId,
         agendaId: selectedAgenda.id,
         tahunPelajaran: activeTahunPelajaran,
@@ -1597,10 +1944,8 @@ export default function AdminAdministrasi({
         materi: selectedAgenda.materi || '',
         entries: cleanEntries,
         updatedAt: nowIso,
-      });
-
-      // 2. Synchronize counts directly into the linked agenda_harian document!
-      await updateDoc(doc(db, 'agenda_harian', selectedAgenda.id), {
+      };
+      const agendaSyncPayload = {
         attendanceMode:
           S === 0 && I === 0 && A === 0 && isOptionalAttendanceJenis(selectedAgenda.jenisKegiatan)
             ? 'all_present'
@@ -1610,7 +1955,30 @@ export default function AdminAdministrasi({
         izinCount: I,
         alpaCount: A,
         updatedAt: nowIso,
-      });
+      };
+
+      if (useMysql) {
+        const token = requireMysqlWriteToken();
+        if (!token) {
+          setIsSavingAbsensi(false);
+          return;
+        }
+        await administrasiBatch(token, [
+          { action: 'upsert', entity: 'absensi', id: docId, item: absensiPayload },
+          {
+            action: 'upsert',
+            entity: 'agenda',
+            id: selectedAgenda.id,
+            item: { id: selectedAgenda.id, ...agendaSyncPayload },
+          },
+        ]);
+        await onRefreshAdministrasi?.();
+      } else {
+        // 1. Save attendance record linked to agendaId
+        await setDoc(doc(db, 'absensi_siswa', docId), absensiPayload);
+        // 2. Synchronize counts directly into the linked agenda_harian document!
+        await updateDoc(doc(db, 'agenda_harian', selectedAgenda.id), agendaSyncPayload);
+      }
 
       setSelectedAgendaId('');
       setAbsensiSubView('agenda_hari_ini');
@@ -1620,8 +1988,7 @@ export default function AdminAdministrasi({
         `Absensi Pertemuan ke-${selectedAgenda.pertemuanKe} Kelas ${targetKelas} (${H} Hadir, ${S} Sakit, ${I} Izin, ${A} Alpa) berhasil disimpan dan disinkronkan ke Agenda Harian!`
       );
     } catch (err) {
-      onFirestoreError?.(err, 'write', `absensi_siswa/${docId}`);
-      showNotice('error', 'Gagal menyimpan absensi siswa.');
+      handleAdministrasiWriteError(err, 'Gagal menyimpan absensi siswa.', 'write', `absensi_siswa/${docId}`);
     } finally {
       setIsSavingAbsensi(false);
     }
@@ -1629,19 +1996,31 @@ export default function AdminAdministrasi({
 
   const handleMarkAgendaNoAttendance = async (ag: AgendaHarianItem) => {
     try {
-      await updateDoc(doc(db, 'agenda_harian', ag.id), {
+      const updatePayload = {
         attendanceMode: 'no_attendance',
         hadirCount: 0,
         sakitCount: 0,
         izinCount: 0,
         alpaCount: 0,
         updatedAt: new Date().toISOString(),
-      });
+      };
+      if (useMysql) {
+        const token = requireMysqlWriteToken();
+        if (!token) return;
+        await administrasiUpsert(
+          token,
+          'agenda',
+          { id: ag.id, ...updatePayload },
+          ag.id
+        );
+        await onRefreshAdministrasi?.();
+      } else {
+        await updateDoc(doc(db, 'agenda_harian', ag.id), updatePayload);
+      }
       setSelectedAgendaId('');
       showNotice('success', `Agenda "${ag.materi}" ditandai Tidak Perlu Absensi.`);
     } catch (err) {
-      onFirestoreError?.(err, 'write', `agenda_harian/${ag.id}`);
-      showNotice('error', 'Gagal memperbarui pengaturan absensi agenda.');
+      handleAdministrasiWriteError(err, 'Gagal memperbarui pengaturan absensi agenda.', 'write', `agenda_harian/${ag.id}`);
     }
   };
 
@@ -1969,7 +2348,8 @@ export default function AdminAdministrasi({
     }
     const linkedTp = tpList.find((t) => t.id === sumatifForm.tpId);
     try {
-      await addDoc(collection(db, 'nilai_sumatif'), {
+      const nowIso = new Date().toISOString();
+      const payload = {
         tahunPelajaran: activeTahunPelajaran,
         semester: activeSemester,
         kelas: sumatifForm.kelas.trim(),
@@ -1981,24 +2361,38 @@ export default function AdminAdministrasi({
         bobot: Number(sumatifForm.bobot) || 1,
         scores: {},
         notes: {},
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      });
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      if (useMysql) {
+        const token = requireMysqlWriteToken();
+        if (!token) return;
+        await administrasiUpsert(token, 'sumatif', payload);
+        await onRefreshAdministrasi?.();
+      } else {
+        await addDoc(collection(db, 'nilai_sumatif'), payload);
+      }
       setNilaiClass(sumatifForm.kelas.trim());
       setIsSumatifModalOpen(false);
       showNotice('success', `Penilaian "${sumatifForm.judul.trim()}" berhasil dibuat.`);
     } catch (err) {
-      onFirestoreError?.(err, 'create', 'nilai_sumatif');
-      showNotice('error', 'Gagal membuat penilaian sumatif.');
+      handleAdministrasiWriteError(err, 'Gagal membuat penilaian sumatif.', 'create', 'nilai_sumatif');
     }
   };
 
   const handleDeleteSumatif = async (id: string) => {
     try {
-      await deleteDoc(doc(db, 'nilai_sumatif', id));
+      if (useMysql) {
+        const token = requireMysqlWriteToken();
+        if (!token) return;
+        await administrasiDelete(token, 'sumatif', id);
+        await onRefreshAdministrasi?.();
+      } else {
+        await deleteDoc(doc(db, 'nilai_sumatif', id));
+      }
       showNotice('success', 'Penilaian dihapus.');
     } catch (err) {
-      onFirestoreError?.(err, 'delete', `nilai_sumatif/${id}`);
+      handleAdministrasiWriteError(err, 'Gagal menghapus penilaian.', 'delete', `nilai_sumatif/${id}`);
     }
   };
 
@@ -2007,12 +2401,13 @@ export default function AdminAdministrasi({
     successLabel: string
   ) => {
     if (targetItems.length === 0) return;
+    if (useMysql && !requireMysqlWriteToken()) return;
     setIsSavingSumatifScores(true);
     const savedIdSet = new Set(sumatifList.map((s) => s.id));
     const nowIso = new Date().toISOString();
 
     try {
-      const writes: Promise<void>[] = [];
+      const payloads: any[] = [];
       targetItems.forEach((sum) => {
         const colDraft = sumatifMatrixDraft[sum.id] || {};
         const cleanScores: Record<string, number> = {};
@@ -2031,40 +2426,51 @@ export default function AdminAdministrasi({
           return;
         }
 
-        writes.push(
-          setDoc(
-            doc(db, 'nilai_sumatif', sum.id),
-            {
-              tahunPelajaran: sum.tahunPelajaran || activeTahunPelajaran,
-              semester: sum.semester || activeSemester,
-              kelas: sum.kelas,
-              judul: sum.judul,
-              jenis: sum.jenis,
-              tanggal: sum.tanggal || getTodayIsoDate(),
-              tpId: sum.tpId || '',
-              tpKode: sum.tpKode || '',
-              bobot: Number(sum.bobot) || 1,
-              scores: cleanScores,
-              notes: sum.notes || {},
-              createdAt: sum.createdAt || nowIso,
-              updatedAt: nowIso,
-            },
-            { merge: true }
-          )
-        );
+        payloads.push({
+          id: sum.id,
+          tahunPelajaran: sum.tahunPelajaran || activeTahunPelajaran,
+          semester: sum.semester || activeSemester,
+          kelas: sum.kelas,
+          judul: sum.judul,
+          jenis: sum.jenis,
+          tanggal: sum.tanggal || getTodayIsoDate(),
+          tpId: sum.tpId || '',
+          tpKode: sum.tpKode || '',
+          bobot: Number(sum.bobot) || 1,
+          scores: cleanScores,
+          notes: sum.notes || {},
+          createdAt: sum.createdAt || nowIso,
+          updatedAt: nowIso,
+        });
       });
 
-      if (writes.length === 0) {
+      if (payloads.length === 0) {
         showNotice('info', 'Belum ada nilai yang diisi untuk disimpan.');
         setIsSavingSumatifScores(false);
         return;
       }
 
-      await Promise.all(writes);
+      if (useMysql) {
+        await administrasiBatch(
+          soalAdminToken!,
+          payloads.map((item) => ({
+            action: 'upsert',
+            entity: 'sumatif',
+            id: item.id,
+            item,
+          }))
+        );
+        await onRefreshAdministrasi?.();
+      } else {
+        await Promise.all(
+          payloads.map((item) =>
+            setDoc(doc(db, 'nilai_sumatif', item.id), item, { merge: true })
+          )
+        );
+      }
       showNotice('success', successLabel);
     } catch (err) {
-      onFirestoreError?.(err, 'update', 'nilai_sumatif');
-      showNotice('error', 'Gagal menyimpan nilai.');
+      handleAdministrasiWriteError(err, 'Gagal menyimpan nilai.', 'update', 'nilai_sumatif');
     } finally {
       setIsSavingSumatifScores(false);
     }
@@ -2226,56 +2632,71 @@ export default function AdminAdministrasi({
 
   const handleSaveAllAsesmenHarian = async () => {
     if (!nilaiClass || classAsesmenHarianAgendas.length === 0) return;
+    if (useMysql && !requireMysqlWriteToken()) return;
     setIsSavingAsesmenHarian(true);
     const nowIso = new Date().toISOString();
     try {
-      await Promise.all(
-        classAsesmenHarianAgendas.map((ag) => {
-          const saved =
-            asesmenHarianList.find((a) => a.agendaId === ag.id || a.id === ag.id) || null;
-          const docId = saved?.id || ag.id;
-          const colDraft = asesmenHarianDraft[ag.id] || {};
-          const cleanScores: Record<string, number> = {};
-          nilaiClassStudents.forEach((s) => {
-            const attStatus = getStudentAttendanceStatusForAgenda(ag, s.id);
-            if (attStatus === 'S' || attStatus === 'I' || attStatus === 'A') {
-              return;
+      const payloads = classAsesmenHarianAgendas.map((ag) => {
+        const saved =
+          asesmenHarianList.find((a) => a.agendaId === ag.id || a.id === ag.id) || null;
+        const docId = saved?.id || ag.id;
+        const colDraft = asesmenHarianDraft[ag.id] || {};
+        const cleanScores: Record<string, number> = {};
+        nilaiClassStudents.forEach((s) => {
+          const attStatus = getStudentAttendanceStatusForAgenda(ag, s.id);
+          if (attStatus === 'S' || attStatus === 'I' || attStatus === 'A') {
+            return;
+          }
+          const raw = (colDraft[s.id] || '').trim();
+          if (raw !== '') {
+            const num = Math.max(0, Math.min(100, Number(raw)));
+            if (!Number.isNaN(num)) {
+              cleanScores[s.id] = Math.round(num);
             }
-            const raw = (colDraft[s.id] || '').trim();
-            if (raw !== '') {
-              const num = Math.max(0, Math.min(100, Number(raw)));
-              if (!Number.isNaN(num)) {
-                cleanScores[s.id] = Math.round(num);
-              }
-            }
-          });
-          return setDoc(
-            doc(db, 'nilai_asesmen_harian', docId),
-            {
-              agendaId: ag.id,
-              tahunPelajaran: activeTahunPelajaran,
-              semester: activeSemester,
-              kelas: nilaiClass,
-              tanggal: ag.tanggal,
-              materi: ag.materi,
-              tpId: ag.tpId || '',
-              tpKode: ag.tpKode || '',
-              scores: cleanScores,
-              notes: saved?.notes || {},
-              createdAt: saved?.createdAt || nowIso,
-              updatedAt: nowIso,
-            },
-            { merge: true }
-          );
-        })
-      );
+          }
+        });
+        return {
+          id: docId,
+          agendaId: ag.id,
+          tahunPelajaran: activeTahunPelajaran,
+          semester: activeSemester,
+          kelas: nilaiClass,
+          tanggal: ag.tanggal,
+          materi: ag.materi,
+          tpId: ag.tpId || '',
+          tpKode: ag.tpKode || '',
+          scores: cleanScores,
+          notes: saved?.notes || {},
+          createdAt: saved?.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+      });
+
+      if (useMysql) {
+        await administrasiBatch(
+          soalAdminToken!,
+          payloads.map((item) => ({
+            action: 'upsert',
+            entity: 'asesmen_harian',
+            id: item.id,
+            item,
+          }))
+        );
+        await onRefreshAdministrasi?.();
+      } else {
+        await Promise.all(
+          payloads.map((item) =>
+            setDoc(doc(db, 'nilai_asesmen_harian', item.id), item, { merge: true })
+          )
+        );
+      }
+
       showNotice(
         'success',
         `Nilai Asesmen Harian Kelas ${nilaiClass} berhasil disimpan (${classAsesmenHarianAgendas.length} penilaian).`
       );
     } catch (err) {
-      onFirestoreError?.(err, 'write', 'nilai_asesmen_harian');
-      showNotice('error', 'Gagal menyimpan nilai Asesmen Harian.');
+      handleAdministrasiWriteError(err, 'Gagal menyimpan nilai Asesmen Harian.', 'write', 'nilai_asesmen_harian');
     } finally {
       setIsSavingAsesmenHarian(false);
     }
@@ -2442,24 +2863,33 @@ export default function AdminAdministrasi({
           }
         });
 
-        await setDoc(
-          doc(db, 'nilai_asesmen_harian', docId),
-          {
-            agendaId: ag.id,
-            tahunPelajaran: activeTahunPelajaran,
-            semester: activeSemester,
-            kelas: nilaiClass,
-            tanggal: ag.tanggal,
-            materi: ag.materi,
-            tpId: ag.tpId || '',
-            tpKode: ag.tpKode || '',
-            scores: cleanScores,
-            notes: saved?.notes || {},
-            createdAt: saved?.createdAt || nowIso,
-            updatedAt: nowIso,
-          },
-          { merge: true }
-        );
+        const ahPayload = {
+          id: docId,
+          agendaId: ag.id,
+          tahunPelajaran: activeTahunPelajaran,
+          semester: activeSemester,
+          kelas: nilaiClass,
+          tanggal: ag.tanggal,
+          materi: ag.materi,
+          tpId: ag.tpId || '',
+          tpKode: ag.tpKode || '',
+          scores: cleanScores,
+          notes: saved?.notes || {},
+          createdAt: saved?.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+
+        if (useMysql) {
+          const token = requireMysqlWriteToken();
+          if (!token) {
+            setIsActivatingAsesmenSoal(false);
+            return;
+          }
+          await administrasiUpsert(token, 'asesmen_harian', ahPayload, docId);
+          await onRefreshAdministrasi?.();
+        } else {
+          await setDoc(doc(db, 'nilai_asesmen_harian', docId), ahPayload, { merge: true });
+        }
 
         showNotice(
           'success',
@@ -2615,43 +3045,59 @@ export default function AdminAdministrasi({
       );
       return;
     }
+    if (useMysql && !requireMysqlWriteToken()) return;
     setIsSavingRapor(true);
     try {
       const now = new Date().toISOString();
-      await Promise.all(
-        nilaiClassStudents.map((s) => {
-          const row = raporDraft[s.id];
-          const saved = raporList.find((r) => r.studentId === s.id);
-          const { avgSumatifTp, avgPraktikumTp, avgSumatifAkhir, nilaiAkhir } =
-            computeStudentRaporBreakdown(s.id);
-          const docId = `${slugifyTermPart(activeTahunPelajaran)}__${activeSemester}__${slugifyTermPart(s.id)}`;
-          const cleanAkhir = Math.max(0, Math.min(100, Math.round(nilaiAkhir)));
-          return setDoc(doc(db, 'nilai_rapor', docId), {
-            tahunPelajaran: activeTahunPelajaran,
-            semester: activeSemester,
-            studentId: s.id,
-            studentNis: s.nis,
-            studentName: s.nama,
-            kelas: s.kelas,
-            nilaiFormatif: avgSumatifTp,
-            nilaiSumatif: avgSumatifTp,
-            nilaiProyek: avgPraktikumTp,
-            nilaiSumatifTp: avgSumatifTp,
-            nilaiPraktikumTp: avgPraktikumTp,
-            nilaiSumatifAkhir: avgSumatifAkhir,
-            nilaiAkhir: cleanAkhir,
-            predikat: getPredikatFromScore(cleanAkhir),
-            capaianKompetensi: saved?.capaianKompetensi || '',
-            catatanGuru: saved?.catatanGuru || '',
-            isFinalized: Boolean(row?.isFinalized),
-            updatedAt: now,
-          });
-        })
-      );
+      const payloads = nilaiClassStudents.map((s) => {
+        const row = raporDraft[s.id];
+        const saved = raporList.find((r) => r.studentId === s.id);
+        const { avgSumatifTp, avgPraktikumTp, avgSumatifAkhir, nilaiAkhir } =
+          computeStudentRaporBreakdown(s.id);
+        const docId = `${slugifyTermPart(activeTahunPelajaran)}__${activeSemester}__${slugifyTermPart(s.id)}`;
+        const cleanAkhir = Math.max(0, Math.min(100, Math.round(nilaiAkhir)));
+        return {
+          id: docId,
+          tahunPelajaran: activeTahunPelajaran,
+          semester: activeSemester,
+          studentId: s.id,
+          studentNis: s.nis,
+          studentName: s.nama,
+          kelas: s.kelas,
+          nilaiFormatif: avgSumatifTp,
+          nilaiSumatif: avgSumatifTp,
+          nilaiProyek: avgPraktikumTp,
+          nilaiSumatifTp: avgSumatifTp,
+          nilaiPraktikumTp: avgPraktikumTp,
+          nilaiSumatifAkhir: avgSumatifAkhir,
+          nilaiAkhir: cleanAkhir,
+          predikat: getPredikatFromScore(cleanAkhir),
+          capaianKompetensi: saved?.capaianKompetensi || '',
+          catatanGuru: saved?.catatanGuru || '',
+          isFinalized: Boolean(row?.isFinalized),
+          updatedAt: now,
+        };
+      });
+
+      if (useMysql) {
+        await administrasiBatch(
+          soalAdminToken!,
+          payloads.map((item) => ({
+            action: 'upsert',
+            entity: 'rapor',
+            id: item.id,
+            item,
+          }))
+        );
+        await onRefreshAdministrasi?.();
+      } else {
+        await Promise.all(
+          payloads.map((item) => setDoc(doc(db, 'nilai_rapor', item.id), item))
+        );
+      }
       showNotice('success', `Nilai Rapor Kelas ${nilaiClass} berhasil disimpan untuk ${nilaiClassStudents.length} siswa.`);
     } catch (err) {
-      onFirestoreError?.(err, 'write', 'nilai_rapor');
-      showNotice('error', 'Gagal menyimpan Nilai Rapor.');
+      handleAdministrasiWriteError(err, 'Gagal menyimpan Nilai Rapor.', 'write', 'nilai_rapor');
     } finally {
       setIsSavingRapor(false);
     }
@@ -2823,6 +3269,114 @@ export default function AdminAdministrasi({
           )}
         </div>
       )}
+
+      {/* MySQL Migration & Database Status Panel */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white/85 dark:bg-slate-900/75 p-4 md:p-5 shadow-sm">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                Database MySQL: {administrasiDbStatus?.database || 'nesj8697_digilab'}
+              </span>
+              {administrasiDbStatus?.loading ? (
+                <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold">
+                  Memeriksa koneksi...
+                </span>
+              ) : useMysql ? (
+                <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold">
+                  Terhubung ({administrasiDbStatus?.mode === 'php-bridge' ? 'PHP Bridge' : 'Direct MySQL'})
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-[11px] font-extrabold">
+                  Belum Terhubung
+                </span>
+              )}
+              {useMysql && !soalAdminToken && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[11px] font-bold">
+                  Perlu Verifikasi Passcode Admin untuk Tulis/Migrasi
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {useMysql
+                ? `Data aktif di MySQL — Jadwal: ${allJadwal.length}, TP: ${allTp.length}, Agenda: ${allAgenda.length}, Absensi: ${allAbsensi.length}, Sumatif: ${allSumatif.length}, Asesmen Harian: ${allAsesmenHarian.length}, Rapor: ${allRapor.length}. · Sisa Data Firestore saat ini: ${isCheckingFirestoreCounts ? '...' : firestoreCountInfo?.total ?? 0} dokumen`
+                : administrasiDbStatus?.error || 'Menghubungkan Kelola Administrasi Pembelajaran ke MySQL nesj8697_digilab.'}
+            </p>
+            {migrationProgressText && (
+              <p className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                {migrationProgressText}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={async () => {
+                await onRefreshAdministrasi?.();
+                await refreshFirestoreAdminCounts();
+              }}
+              className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <RefreshCw size={13} />
+              Segarkan Status
+            </button>
+            {useMysql && !soalAdminToken && onRequireMysqlAuth && (
+              <button
+                type="button"
+                onClick={onRequireMysqlAuth}
+                className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Lock size={13} />
+                Verifikasi Admin MySQL
+              </button>
+            )}
+            {useMysql && (firestoreCountInfo?.total ?? 0) > 0 && (
+              <>
+                <button
+                  type="button"
+                  disabled={isMigratingToMysql || isDeletingFirestoreOnly}
+                  onClick={handleMigrateAdministrasiToMysql}
+                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Send size={13} />
+                  {isMigratingToMysql
+                    ? 'Memindahkan...'
+                    : `Pindahkan ke MySQL & Hapus Firestore (${firestoreCountInfo?.total ?? 0})`}
+                </button>
+                {!confirmDeleteFirestoreOnly ? (
+                  <button
+                    type="button"
+                    disabled={isMigratingToMysql || isDeletingFirestoreOnly}
+                    onClick={() => setConfirmDeleteFirestoreOnly(true)}
+                    className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Trash2 size={13} />
+                    Hapus Firestore Saja
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isDeletingFirestoreOnly}
+                      onClick={handleDeleteLeftoverFirestoreAdmin}
+                      className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
+                    >
+                      {isDeletingFirestoreOnly ? 'Menghapus...' : 'Ya, Hapus Firestore'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteFirestoreOnly(false)}
+                      className="px-2.5 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 text-xs font-bold cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
 
       {/* Feedback Banner */}
       {notice && (
@@ -7380,6 +7934,11 @@ export default function AdminAdministrasi({
           studentsByClass[importNilaiModalTarget?.kelas || nilaiClass] || nilaiClassStudents
         }
         assessmentEntries={importNilaiModalTarget?.entries || []}
+        administrasiDbStatus={administrasiDbStatus}
+        mysqlAdministrasiData={mysqlAdministrasiData}
+        soalAdminToken={soalAdminToken}
+        onRefreshAdministrasi={onRefreshAdministrasi}
+        onRequireMysqlAuth={onRequireMysqlAuth}
         onSuccess={(msg, targetSubTab) => {
           showNotice('success', msg);
           setNilaiSubTab(targetSubTab);

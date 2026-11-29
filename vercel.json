@@ -12,6 +12,9 @@
     },
     "api/students.js": {
       "maxDuration": 30
+    },
+    "api/administrasi.js": {
+      "maxDuration": 30
     }
   },
   "rewrites": [
@@ -30,6 +33,14 @@
     {
       "source": "/api/students/:path*",
       "destination": "/api/students?__studentsPath=:path*"
+    },
+    {
+      "source": "/api/administrasi",
+      "destination": "/api/administrasi"
+    },
+    {
+      "source": "/api/administrasi/:path*",
+      "destination": "/api/administrasi?__administrasiPath=:path*"
     },
     {
       "source": "/api/:path*",
