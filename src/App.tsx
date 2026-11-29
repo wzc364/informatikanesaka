@@ -124,7 +124,7 @@ import {
 } from './administrasiTypes';
 import { resolveCourseImageUrl, getPublicFallbackImageUrl } from './courseImageMap';
 import { APP_BACKGROUNDS, getBackgroundPreset } from './backgrounds';
-import { dedupeHighestGameScores, formatScoreTimestamp, getScoreTimestampMs, isSoalAssessment, naturalCompareKelas } from './scoreUtils';
+import { dedupeHighestGameScores, formatScoreTimestamp, getGameScoreStageKey, getScoreTimestampMs, isSoalAssessment, naturalCompareKelas } from './scoreUtils';
 import { AsesmenHarianSoalLink, doesSoalSetMatchStudentClass, SoalSetTpLink } from './soalExportUtils';
 
 import kombatHeadScorpioUrl from './assets/images/kombat_avatar_scorpio.jpg';
@@ -1528,6 +1528,7 @@ export default function App() {
         
         await setDoc(doc(db, 'assessments', assessmentId), {
           studentId: currentStudent.id,
+          studentNis: currentStudent.nis || '',
           studentName: currentStudent.nama,
           studentKelas: currentStudent.kelas,
           courseId: activeCourse.id,
@@ -1858,9 +1859,20 @@ export default function App() {
       }
     );
 
+    const unsubGlobalStudents = onSnapshot(
+      collection(db, 'students'),
+      (snapshot) => {
+        setFirestoreStudents(snapshot.docs.map(d => ({ id: d.id, ...d.data() as any })));
+      },
+      () => {
+        // Ignore non-fatal student roster listener errors during ranking view
+      }
+    );
+
     return () => {
       unsubGlobalAssessments();
       unsubGlobalGameScores();
+      unsubGlobalStudents();
     };
   }, [isAdmin, currentStudent, currentPage, studentTab]);
 
@@ -3143,6 +3155,32 @@ export default function App() {
         </nav>
 
         <main className="flex-1 overflow-y-auto px-4 md:px-6 lg:px-8 py-6 pb-24 md:pb-6 space-y-6 w-full max-w-[1600px] mx-auto custom-scrollbar">
+          {/* Top Continuous Marquee Ticker for Active Teacher Announcements */}
+          {filteredAnnouncements.filter(a => a.isVisible !== false).length > 0 && (
+            <div className="w-full bg-gradient-to-r from-blue-600 via-brand to-indigo-600 text-white rounded-2xl px-4 py-3 shadow-md flex items-center gap-3 overflow-hidden relative border border-blue-400/30">
+              <div className="flex items-center gap-2 bg-black/25 backdrop-blur-xs px-3 py-1.5 rounded-xl shrink-0 z-10 font-extrabold text-xs uppercase tracking-wider text-yellow-300">
+                <Megaphone size={15} className="animate-pulse" />
+                <span>Pengumuman Guru</span>
+              </div>
+              <div className="flex-1 overflow-hidden relative flex items-center h-7">
+                <div className="animate-ticker flex items-center gap-12 whitespace-nowrap text-xs sm:text-sm font-bold">
+                  {[...filteredAnnouncements.filter(a => a.isVisible !== false), ...filteredAnnouncements.filter(a => a.isVisible !== false)].map((ann, idx) => (
+                    <div key={`${ann.id}_${idx}`} className="flex items-center gap-2">
+                      <span className="text-yellow-300 font-extrabold">✦</span>
+                      <span>{ann.content}</span>
+                      {ann.link && (
+                        <a href={ann.link} target="_blank" rel="noopener noreferrer" className="underline text-yellow-200 hover:text-white inline-flex items-center gap-1 ml-1 text-xs">
+                          <span>[Buka Tautan]</span>
+                          <ExternalLink size={11} />
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
           {forcedDashboardNotice && (
             <div className="bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800/80 text-blue-900 dark:text-blue-100 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 shadow-2xs">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -3396,66 +3434,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Pengumuman Guru (inside Student Profile Card, below Nilai — tampil hanya jika ada pengumuman) */}
-            {filteredAnnouncements.length > 0 && (
-              <div 
-                onClick={() => setIsAnnouncementsExpanded(prev => !prev)}
-                className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col cursor-pointer group"
-                title="Klik untuk tampilkan semua pengumuman"
-              >
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <div className="flex items-center gap-2">
-                    <Megaphone size={15} className="text-brand dark:text-blue-400 shrink-0" />
-                    <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100 group-hover:text-brand transition-colors">
-                      Pengumuman Guru
-                    </h2>
-                  </div>
-                  <span className="inline-flex items-center gap-1 text-xs font-bold text-brand dark:text-blue-400 bg-brand/10 dark:bg-blue-950/60 px-2.5 py-1 rounded-xl tabular-nums">
-                    {isAnnouncementsExpanded ? 'Sembunyikan' : `Tampilkan Semua (${filteredAnnouncements.length})`}
-                  </span>
-                </div>
-
-                {!isAnnouncementsExpanded && filteredAnnouncements[0] && (
-                  <div className="px-3.5 py-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70 text-xs text-slate-600 dark:text-slate-300 truncate">
-                    <span className="font-bold text-slate-900 dark:text-white mr-1.5">Terbaru:</span>
-                    {filteredAnnouncements[0].content}
-                  </div>
-                )}
-
-                {isAnnouncementsExpanded && (
-                  <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 pr-1 custom-scrollbar rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70 px-3.5 py-2.5 mt-1" onClick={e => e.stopPropagation()}>
-                    {filteredAnnouncements.map(msg => (
-                      <div key={msg.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
-                        <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                          <span className="text-brand dark:text-blue-400 font-bold">
-                            {msg.targetType === 'all' ? 'Semua Siswa' : msg.targetType === 'class' ? `Kelas ${msg.targetValue}` : 'Pesan Pribadi'}
-                          </span>
-                          <span>
-                            {msg.timestamp?.toDate()
-                              ? new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short' }).format(msg.timestamp.toDate())
-                              : ''}
-                          </span>
-                        </div>
-                        <p className="text-xs md:text-sm font-medium text-slate-800 dark:text-slate-200 leading-relaxed break-words">
-                          {msg.content}
-                        </p>
-                        {msg.link && (
-                          <a
-                            href={msg.link}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 text-xs font-bold text-brand dark:text-blue-400 hover:underline pt-0.5"
-                          >
-                            <span>Buka Tautan</span>
-                            <ExternalLink size={12} />
-                          </a>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
             </section>
 
             {/* Right Column: Navigation + Main Tab Content (sejajar Kartu Profil) */}
@@ -3515,31 +3493,122 @@ export default function App() {
               {studentTab === 'games' ? (
             <AdminGames isAdmin={false} currentStudent={currentStudent} studentsList={scopedStudents} />
           ) : studentTab === 'skor' ? (() => {
-            // 1. Rangking Global Nilai (jumlah semua nilai materi + soal perorangan)
+            const normalizeRankingName = (rawName: any) =>
+              String(rawName || '').replace(/\s+/g, ' ').trim();
+
+            const cleanNisValue = (rawNis: any) => {
+              const cleaned = String(rawNis || '').trim();
+              if (!cleaned || cleaned === '-' || cleaned.toLowerCase() === 'null' || cleaned.toLowerCase() === 'undefined') {
+                return '';
+              }
+              return cleaned;
+            };
+
+            const allRosterStudents = [...scopedStudents, ...mysqlStudents, ...firestoreStudents];
+            const studentByIdMap = new Map<string, any>();
+            const studentByNisMap = new Map<string, any>();
+            const nameKelasCounts = new Map<string, number>();
+            const studentByNameKelasMap = new Map<string, any>();
+            const nameOnlyCounts = new Map<string, number>();
+            const studentByUniqueNameMap = new Map<string, any>();
+            const seenRosterIds = new Set<string>();
+
+            allRosterStudents.forEach((st: any) => {
+              const stId = String(st?.id || '').trim();
+              const stNis = cleanNisValue(st?.nis);
+              const stName = normalizeRankingName(st?.nama);
+              const stKelas = String(st?.kelas || '').trim().toLowerCase();
+              const dedupeKey = `${stId}|${stNis}`;
+              if (seenRosterIds.has(dedupeKey)) return;
+              seenRosterIds.add(dedupeKey);
+
+              if (stId && !studentByIdMap.has(stId)) studentByIdMap.set(stId, st);
+              if (stNis && !studentByNisMap.has(stNis.toLowerCase())) studentByNisMap.set(stNis.toLowerCase(), st);
+              if (stName) {
+                const nkKey = `${stName.toLowerCase()}|${stKelas}`;
+                nameKelasCounts.set(nkKey, (nameKelasCounts.get(nkKey) || 0) + 1);
+                studentByNameKelasMap.set(nkKey, st);
+
+                const nKey = stName.toLowerCase();
+                nameOnlyCounts.set(nKey, (nameOnlyCounts.get(nKey) || 0) + 1);
+                studentByUniqueNameMap.set(nKey, st);
+              }
+            });
+
+            const resolveRankingIdentity = (rawId: any, rawNis: any, rawName: any, rawKelas: any) => {
+              const sId = String(rawId || '').trim();
+              const sNis = cleanNisValue(rawNis);
+              const sNameNorm = normalizeRankingName(rawName);
+              const sKelasNorm = String(rawKelas || '').trim().toLowerCase();
+
+              let matched: any = null;
+              if (sNis) {
+                matched = studentByNisMap.get(sNis.toLowerCase()) || null;
+              }
+              if (!matched && sId) {
+                matched = studentByIdMap.get(sId) || null;
+              }
+              if (!matched && sNameNorm && sKelasNorm) {
+                const nkKey = `${sNameNorm.toLowerCase()}|${sKelasNorm}`;
+                if ((nameKelasCounts.get(nkKey) || 0) === 1) {
+                  matched = studentByNameKelasMap.get(nkKey) || null;
+                }
+              }
+              if (!matched && sNameNorm) {
+                const nKey = sNameNorm.toLowerCase();
+                if ((nameOnlyCounts.get(nKey) || 0) === 1) {
+                  matched = studentByUniqueNameMap.get(nKey) || null;
+                }
+              }
+
+              const resolvedNis = cleanNisValue(matched?.nis) || sNis;
+              const resolvedName = normalizeRankingName(matched?.nama || rawName);
+              const resolvedKelas = String(matched?.kelas || rawKelas || '').trim();
+              const identityKey = resolvedNis
+                ? `nis:${resolvedNis.toLowerCase()}`
+                : sId
+                ? `id:${sId}`
+                : `name:${resolvedName.toLowerCase()}`;
+
+              return {
+                key: identityKey,
+                id: sId,
+                nis: resolvedNis,
+                name: resolvedName,
+                kelas: resolvedKelas,
+              };
+            };
+
+            // 1. Rangking Global Nilai (jumlah skor materi, soal, dan asesmen siswa per NISN tanpa duplikat NISN)
             const scopedGlobalAssessments = globalRankingAssessments.filter(a => {
               const aYear = a.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN;
               const aSem = a.semester || DEFAULT_SEMESTER;
               return aYear === activeTahunPelajaran && aSem === activeSemester;
             });
 
-            const nilaiMap: Record<string, { id: string; name: string; kelas: string; mmr: number; count: number }> = {};
+            const nilaiMap: Record<string, { key: string; id: string; ids: Set<string>; nis: string; name: string; kelas: string; mmr: number; count: number }> = {};
             scopedGlobalAssessments.forEach(a => {
               const sId = String(a?.studentId || '').trim();
-              const sName = String(a?.studentName || '').trim();
-              if (!sName || sId === 'admin-preview') return;
-              const key = sId || sName.toLowerCase();
+              if (sId === 'admin-preview') return;
+              const identity = resolveRankingIdentity(sId, a?.studentNis || a?.nis, a?.studentName, a?.studentKelas);
+              if (!identity.name) return;
               const scoreVal = Number(a?.score ?? 0);
-              if (!nilaiMap[key]) {
-                nilaiMap[key] = {
-                  id: sId || key,
-                  name: sName,
-                  kelas: String(a?.studentKelas || '').trim(),
+              if (!nilaiMap[identity.key]) {
+                nilaiMap[identity.key] = {
+                  key: identity.key,
+                  id: identity.id || identity.key,
+                  ids: new Set<string>(),
+                  nis: identity.nis,
+                  name: identity.name,
+                  kelas: identity.kelas,
                   mmr: 0,
                   count: 0,
                 };
               }
-              nilaiMap[key].mmr += Number.isFinite(scoreVal) ? scoreVal : 0;
-              nilaiMap[key].count += 1;
+              if (sId) nilaiMap[identity.key].ids.add(sId);
+              if (!nilaiMap[identity.key].nis && identity.nis) nilaiMap[identity.key].nis = identity.nis;
+              nilaiMap[identity.key].mmr += Number.isFinite(scoreVal) ? scoreVal : 0;
+              nilaiMap[identity.key].count += 1;
             });
 
             const globalNilaiRankings = Object.values(nilaiMap)
@@ -3547,26 +3616,44 @@ export default function App() {
               .sort((a, b) => (b.mmr - a.mmr) || a.name.localeCompare(b.name, 'id-ID'))
               .map((item, idx) => ({ ...item, rank: idx + 1 }));
 
-            // 2. Rangking Global Game (jumlah poin game perorangan dari skor tertinggi tiap game/stage)
-            const bestGlobalGames = dedupeHighestGameScores(globalRankingGameScores, true);
-            const gameMap: Record<string, { id: string; name: string; kelas: string; mmr: number; count: number }> = {};
-            bestGlobalGames.forEach(g => {
+            // 2. Rangking Global Game (jumlah skor semua game yang didapatkan siswa per NISN tanpa duplikat NISN)
+            const gameBestPerStage: Record<string, { identity: ReturnType<typeof resolveRankingIdentity>; score: number; time: number }> = {};
+            globalRankingGameScores.forEach(g => {
+              const rawScore = Number(g?.score ?? 0);
+              if (!Number.isFinite(rawScore) || rawScore <= 0) return;
               const sId = String(g?.studentId || '').trim();
-              const sName = String(g?.studentName || '').trim();
-              if (!sName || sId === 'admin-preview') return;
-              const key = sId || String(g?.studentNis || '').trim() || sName.toLowerCase();
-              const pts = Number(g?.score ?? 0);
-              if (!gameMap[key]) {
-                gameMap[key] = {
-                  id: sId || key,
-                  name: sName,
-                  kelas: String(g?.kelas || g?.studentKelas || '').trim(),
+              if (sId === 'admin-preview') return;
+              const identity = resolveRankingIdentity(sId, g?.studentNis || g?.nis, g?.studentName, g?.kelas || g?.studentKelas);
+              if (!identity.name) return;
+
+              const gameKey = String(g?.gameId || '').trim().toLowerCase();
+              const stageKey = getGameScoreStageKey(g);
+              const dedupeKey = `${identity.key}__${gameKey}__${stageKey}`;
+              const gTime = getScoreTimestampMs(g);
+              const existing = gameBestPerStage[dedupeKey];
+              if (!existing || rawScore > existing.score || (rawScore === existing.score && gTime > existing.time)) {
+                gameBestPerStage[dedupeKey] = { identity, score: rawScore, time: gTime };
+              }
+            });
+
+            const gameMap: Record<string, { key: string; id: string; ids: Set<string>; nis: string; name: string; kelas: string; mmr: number; count: number }> = {};
+            Object.values(gameBestPerStage).forEach(({ identity, score }) => {
+              if (!gameMap[identity.key]) {
+                gameMap[identity.key] = {
+                  key: identity.key,
+                  id: identity.id || identity.key,
+                  ids: new Set<string>(),
+                  nis: identity.nis,
+                  name: identity.name,
+                  kelas: identity.kelas,
                   mmr: 0,
                   count: 0,
                 };
               }
-              gameMap[key].mmr += Number.isFinite(pts) ? pts : 0;
-              gameMap[key].count += 1;
+              if (identity.id) gameMap[identity.key].ids.add(identity.id);
+              if (!gameMap[identity.key].nis && identity.nis) gameMap[identity.key].nis = identity.nis;
+              gameMap[identity.key].mmr += score;
+              gameMap[identity.key].count += 1;
             });
 
             const globalGameRankings = Object.values(gameMap)
@@ -3575,8 +3662,13 @@ export default function App() {
               .map((item, idx) => ({ ...item, rank: idx + 1 }));
 
             const activeList = studentRankingTab === 'nilai' ? globalNilaiRankings : globalGameRankings;
+            const currentStudentNisClean = cleanNisValue(currentStudent?.nis).toLowerCase();
+            const currentStudentNameNorm = normalizeRankingName(currentStudent?.nama).toLowerCase();
             const myRankEntry = activeList.find(
-              item => (currentStudent?.id && item.id === currentStudent.id) || item.name.toLowerCase() === String(currentStudent?.nama || '').trim().toLowerCase()
+              item =>
+                (currentStudentNisClean !== '' && item.nis.toLowerCase() === currentStudentNisClean) ||
+                (currentStudent?.id && (item.id === currentStudent.id || item.ids.has(String(currentStudent.id)))) ||
+                (!currentStudentNisClean && currentStudentNameNorm && item.name.toLowerCase() === currentStudentNameNorm)
             );
 
             return (
@@ -3698,11 +3790,13 @@ export default function App() {
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs md:text-sm">
                           {activeList.map((row) => {
-                            const isMe = (currentStudent?.id && row.id === currentStudent.id) ||
-                              row.name.toLowerCase() === String(currentStudent?.nama || '').trim().toLowerCase();
+                            const isMe =
+                              (currentStudentNisClean !== '' && row.nis.toLowerCase() === currentStudentNisClean) ||
+                              (currentStudent?.id && (row.id === currentStudent.id || row.ids.has(String(currentStudent.id)))) ||
+                              (!currentStudentNisClean && currentStudentNameNorm !== '' && row.name.toLowerCase() === currentStudentNameNorm);
                             return (
                               <tr
-                                key={`${studentRankingTab}-${row.id}`}
+                                key={`${studentRankingTab}-${row.key}`}
                                 className={cn(
                                   "transition-colors",
                                   isMe
@@ -8252,6 +8346,7 @@ export default function App() {
                         <tr className="bg-white/25 dark:bg-white/5 border-b border-white/40 dark:border-white/10">
                           <th className="p-4 pl-8 text-[10px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-widest">Waktu</th>
                           <th className="p-4 text-[10px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-widest">Target</th>
+                          <th className="p-4 text-[10px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-widest">Status</th>
                           <th className="p-4 text-[10px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-widest">Isi Pengumuman</th>
                           <th className="p-4 pr-8 text-[10px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-widest text-right">Aksi</th>
                         </tr>
@@ -8281,6 +8376,14 @@ export default function App() {
                                         {ann.targetType === 'all' ? 'Semua Siswa' : ann.targetType === 'class' ? `Kelas ${ann.targetValue}` : 'Siswa Spesifik'}
                                     </span>
                                 </td>
+                                <td className="p-4">
+                                  <span className={cn(
+                                    "inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider",
+                                    ann.isVisible !== false ? "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800" : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700"
+                                  )}>
+                                    {ann.isVisible !== false ? 'Aktif' : 'Nonaktif'}
+                                  </span>
+                                </td>
                                 <td className="p-4 text-sm text-slate-600 dark:text-slate-300">
                                   <p className="max-w-md truncate" title={ann.content}>
                                     {ann.content}
@@ -8289,25 +8392,28 @@ export default function App() {
                                 <td className="p-4 pr-8">
                                   <div className="flex items-center justify-end gap-2">
                                     <button
+                                      type="button"
                                       onClick={() => toggleAnnouncementVisibility(ann.id, ann.isVisible !== false)}
                                       className={cn(
-                                        "p-2 rounded-xl transition-colors duration-200 flex items-center gap-1",
+                                        "p-2 rounded-xl transition-colors duration-200 flex items-center gap-1 cursor-pointer",
                                         ann.isVisible !== false ? "text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50" : "text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                                       )}
-                                      title={ann.isVisible !== false ? "Sembunyikan dari siswa" : "Tampilkan ke siswa"}
+                                      title={ann.isVisible !== false ? "Nonaktifkan / Sembunyikan dari siswa" : "Aktifkan / Tampilkan ke siswa"}
                                     >
                                       {ann.isVisible !== false ? <Eye size={16} /> : <EyeOff size={16} />}
                                     </button>
                                     <button
+                                      type="button"
                                       onClick={() => startEditAnnouncement(ann)}
-                                      className="p-2 text-slate-400 dark:text-slate-500 hover:text-brand dark:hover:text-blue-400 hover:bg-brand/10 dark:hover:bg-blue-900/30 rounded-xl transition-colors duration-200"
+                                      className="p-2 text-slate-400 dark:text-slate-500 hover:text-brand dark:hover:text-blue-400 hover:bg-brand/10 dark:hover:bg-blue-900/30 rounded-xl transition-colors duration-200 cursor-pointer"
                                       title="Edit Pengumuman"
                                     >
                                       <Edit2 size={16} />
                                     </button>
                                     <button
+                                      type="button"
                                       onClick={() => deleteAnnouncementAdmin(ann.id)}
-                                      className="p-2 text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-xl transition-colors duration-200"
+                                      className="p-2 text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-xl transition-colors duration-200 cursor-pointer"
                                       title="Hapus Pengumuman"
                                     >
                                       <Trash2 size={16} />
@@ -8318,7 +8424,7 @@ export default function App() {
                             ))
                         ) : (
                           <tr>
-                            <td colSpan={4} className="p-12 text-center text-slate-400 dark:text-slate-500 font-semibold">
+                            <td colSpan={5} className="p-12 text-center text-slate-400 dark:text-slate-500 font-semibold">
                               Belum ada pengumuman.
                             </td>
                           </tr>

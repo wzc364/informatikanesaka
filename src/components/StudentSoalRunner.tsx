@@ -257,6 +257,7 @@ export default function StudentSoalRunner({
         );
         await setDoc(doc(db, 'assessments', assessmentId), {
           studentId: currentStudent.id,
+          studentNis: currentStudent.nis || '',
           studentName: currentStudent.nama,
           studentKelas: currentStudent.kelas,
           courseId: sessionCourseId,

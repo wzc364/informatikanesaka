@@ -1,4 +1,4 @@
-import { User, Key, ArrowRight, Sun, Moon, AlertTriangle } from 'lucide-react';
+import { User, Key, ArrowRight, Sun, Moon, AlertTriangle, X } from 'lucide-react';
 import React, { useState } from 'react';
 import { db } from '../firebase';
 import { collection, query, where, getDocs, addDoc, doc, setDoc, serverTimestamp } from 'firebase/firestore';
@@ -27,6 +27,7 @@ export default function Login({ setCurrentPage, setIsAdmin, setCurrentStudent, s
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [loginErrorNotice, setLoginErrorNotice] = useState<string | null>(null);
 
   const logAccess = async (student: any) => {
     try {
@@ -61,8 +62,9 @@ export default function Login({ setCurrentPage, setIsAdmin, setCurrentStudent, s
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    setLoginErrorNotice(null);
     if (!identifier.trim() || !password.trim()) {
-      alert('Masukkan NISN / Username dan Password.');
+      setLoginErrorNotice('Mohon masukkan NISN / Username dan Password Anda terlebih dahulu.');
       return;
     }
 
@@ -83,7 +85,7 @@ export default function Login({ setCurrentPage, setIsAdmin, setCurrentStudent, s
     setIsLoading(true);
     try {
       if (cleanPass !== identifier.trim()) {
-        alert('Login gagal, periksa NISN dan Password Anda.');
+        setLoginErrorNotice('Login gagal. Password siswa harus sama dengan NISN Anda.');
         setIsLoading(false);
         return;
       }
@@ -109,7 +111,7 @@ export default function Login({ setCurrentPage, setIsAdmin, setCurrentStudent, s
         if (loginJson?.configured === true) {
           mysqlLoginHandled = true;
           if (!loginResp.ok || !loginJson?.student) {
-            alert(loginJson?.error || 'Akun dengan NISN atau Username tersebut tidak ditemukan.');
+            setLoginErrorNotice(loginJson?.error || 'Akun dengan NISN atau Username tersebut tidak ditemukan di database.');
             setIsLoading(false);
             return;
           }
@@ -132,7 +134,7 @@ export default function Login({ setCurrentPage, setIsAdmin, setCurrentStudent, s
         const querySnapshot = await getDocs(q);
 
         if (querySnapshot.empty) {
-          alert('Akun dengan NISN atau Username tersebut tidak ditemukan.');
+          setLoginErrorNotice('Akun dengan NISN tersebut tidak ditemukan. Periksa kembali NISN Anda.');
           setIsLoading(false);
           return;
         }
@@ -143,7 +145,7 @@ export default function Login({ setCurrentPage, setIsAdmin, setCurrentStudent, s
         });
 
         if (matchingDocs.length === 0) {
-          alert(`Akun siswa dengan NISN tersebut tidak terdaftar pada Tahun Pelajaran aktif (${activeYear}).`);
+          setLoginErrorNotice(`Akun siswa dengan NISN tersebut tidak terdaftar pada Tahun Pelajaran aktif (${activeYear}).`);
           setIsLoading(false);
           return;
         }
@@ -191,7 +193,7 @@ export default function Login({ setCurrentPage, setIsAdmin, setCurrentStudent, s
       setCurrentPage('student_dashboard');
     } catch (error) {
       console.error('Error logging in:', error);
-      alert('Terjadi kesalahan saat login.');
+      setLoginErrorNotice('Terjadi kesalahan jaringan atau sistem saat proses masuk.');
     } finally {
       setIsLoading(false);
     }
@@ -245,10 +247,34 @@ export default function Login({ setCurrentPage, setIsAdmin, setCurrentStudent, s
             </div>
 
             {forcedLogoutNotice && (
-              <div className="mb-4 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs font-bold flex items-start gap-2">
-                <AlertTriangle size={15} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="mb-4 p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs font-bold flex items-start gap-2.5 shadow-sm">
+                <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <span className="leading-relaxed">{forcedLogoutNotice}</span>
               </div>
+            )}
+
+            {loginErrorNotice && (
+              <motion.div
+                initial={{ opacity: 0, y: -8, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                className="mb-4 p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/80 border border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-200 text-xs font-bold flex items-start gap-3 shadow-md"
+              >
+                <div className="p-1 rounded-xl bg-rose-100 dark:bg-rose-900 text-rose-600 dark:text-rose-300 shrink-0 mt-0.5">
+                  <AlertTriangle size={16} />
+                </div>
+                <div className="flex-1 leading-relaxed">
+                  <div className="font-extrabold text-rose-950 dark:text-rose-100 mb-0.5">Login Gagal</div>
+                  <div>{loginErrorNotice}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLoginErrorNotice(null)}
+                  className="p-1 rounded-lg text-rose-500 hover:bg-rose-200/60 dark:hover:bg-rose-900/60 transition-colors cursor-pointer shrink-0"
+                  aria-label="Tutup pesan error"
+                >
+                  <X size={14} />
+                </button>
+              </motion.div>
             )}
 
             <form onSubmit={handleLogin} className="space-y-4">
