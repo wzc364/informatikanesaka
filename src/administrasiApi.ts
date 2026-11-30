@@ -214,6 +214,38 @@ export async function administrasiDelete(
   );
 }
 
+export interface SyncSumatifScoreParams {
+  tahunPelajaran: string;
+  semester: string;
+  kelas: string;
+  tpId: string;
+  tpKode?: string;
+  targetKind?: 'sumatif' | 'praktikum';
+  soalSetTitle?: string;
+  overwriteMode?: 'highest' | 'latest' | 'fill_empty';
+  entries: Array<{ studentId: string; score: number }>;
+}
+
+export async function syncSumatifScoreToMysql(
+  params: SyncSumatifScoreParams,
+  token?: string | null
+): Promise<{
+  ok: boolean;
+  id: string;
+  targetKind: 'sumatif' | 'praktikum';
+  updatedCount: number;
+  item: NilaiSumatifItem;
+}> {
+  return administrasiApiFetch(
+    '/api/administrasi/sync-sumatif-score',
+    {
+      method: 'POST',
+      body: JSON.stringify(params),
+    },
+    token || undefined
+  );
+}
+
 export async function countFirestoreAdministrasiDocs(
   db: Firestore
 ): Promise<FirestoreAdministrasiCountSummary> {

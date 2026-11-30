@@ -44,14 +44,20 @@ import { COURSES } from '../constants';
 import {
   DEFAULT_SEMESTER,
   DEFAULT_TAHUN_PELAJARAN,
+  NilaiSumatifItem,
   SemesterType,
   TujuanPembelajaranItem,
 } from '../administrasiTypes';
+import { syncSumatifScoreToMysql } from '../administrasiApi';
 import { QuestionAnalysisResult } from '../questionAnalysisTypes';
 import { SoalOption, SoalQuestion, SoalSet, SoalSetType } from '../types';
 import { db } from '../firebase';
 import { collection, deleteField, doc, onSnapshot, setDoc } from 'firebase/firestore';
-import { SoalSetTpLink } from '../soalExportUtils';
+import {
+  resolveSumatifTargetForTp,
+  SoalSetTpLink,
+  SumatifTargetKind,
+} from '../soalExportUtils';
 
 interface AdminSoalProps {
   soalSets: SoalSet[];
@@ -61,12 +67,16 @@ interface AdminSoalProps {
   activeTahunPelajaran?: string;
   activeSemester?: SemesterType;
   assessments?: any[];
+  students?: Array<{ id: string; nama: string; nis?: string; kelas: string }>;
   soalDbConfigured?: boolean;
   soalDbError?: string | null;
   soalAdminToken?: string | null;
   onSetSoalAdminToken?: (token: string | null) => void;
   onRefreshSoal?: () => Promise<void>;
   mysqlTpList?: TujuanPembelajaranItem[];
+  administrasiConnected?: boolean;
+  mysqlSumatifList?: NilaiSumatifItem[];
+  onRefreshAdministrasi?: () => Promise<any>;
   onPreviewSet: (set: SoalSet) => void;
   onFirestoreError?: (error: unknown, op: 'create' | 'update' | 'delete' | 'list' | 'get' | 'write', path: string) => void;
 }
@@ -304,12 +314,17 @@ export default function AdminSoal({
   classOptions = [],
   activeTahunPelajaran = DEFAULT_TAHUN_PELAJARAN,
   activeSemester = DEFAULT_SEMESTER,
+  assessments = [],
+  students = [],
   soalDbConfigured = true,
   soalDbError = null,
   soalAdminToken = null,
   onSetSoalAdminToken,
   onRefreshSoal,
   mysqlTpList,
+  administrasiConnected = false,
+  mysqlSumatifList = [],
+  onRefreshAdministrasi,
   onPreviewSet,
   onFirestoreError,
 }: AdminSoalProps) {
@@ -415,7 +430,7 @@ export default function AdminSoal({
     setId: string,
     tpId: string,
     soalType: SoalSetType,
-    options?: { silent?: boolean }
+    options?: { silent?: boolean; sumatifTargetKind?: SumatifTargetKind | null }
   ): Promise<SoalSetTpLink | null> => {
     if (!setId) return null;
     const cleanTpId = (tpId || '').trim();
@@ -426,6 +441,23 @@ export default function AdminSoal({
     const existing = setTpLinks[setId];
     if (!matchedTp && soalType === 'biasa' && !existing) {
       return null;
+    }
+
+    let resolvedTargetKind: SumatifTargetKind | undefined;
+    if (matchedTp && soalType === 'sumatif') {
+      if (options?.sumatifTargetKind !== undefined) {
+        resolvedTargetKind = options.sumatifTargetKind || undefined;
+      } else if (matchedTp.isSumatif && !matchedTp.isPraktikum) {
+        resolvedTargetKind = 'sumatif';
+      } else if (matchedTp.isPraktikum && !matchedTp.isSumatif) {
+        resolvedTargetKind = 'praktikum';
+      } else if (matchedTp.isSumatif && matchedTp.isPraktikum) {
+        resolvedTargetKind =
+          existing?.tpId === matchedTp.id ? existing.sumatifTargetKind : undefined;
+      } else {
+        resolvedTargetKind =
+          existing?.tpId === matchedTp.id ? existing.sumatifTargetKind : undefined;
+      }
     }
 
     const nextLink: SoalSetTpLink | null =
@@ -440,6 +472,7 @@ export default function AdminSoal({
                 }
               : {}),
             soalType,
+            ...(resolvedTargetKind ? { sumatifTargetKind: resolvedTargetKind } : {}),
             updatedAt: new Date().toISOString(),
           }
         : null;
@@ -458,7 +491,11 @@ export default function AdminSoal({
 
       if (!options?.silent) {
         if (matchedTp) {
-          showToast(`TP kartu diatur ke ${matchedTp.kodeTp}.`);
+          if (soalType === 'sumatif' && matchedTp.isSumatif && matchedTp.isPraktikum && !resolvedTargetKind) {
+            showToast(`TP diatur ke ${matchedTp.kodeTp}. Pilih target Sumatif atau Praktikum.`);
+          } else {
+            showToast(`TP kartu diatur ke ${matchedTp.kodeTp}.`);
+          }
         } else {
           showToast('Tujuan Pembelajaran kartu diatur ke Tanpa TP.');
         }
@@ -472,9 +509,174 @@ export default function AdminSoal({
     }
   };
 
+  const getMatchedTpForSet = (setId: string): TujuanPembelajaranItem | null => {
+    const tpId = (setTpLinks[setId]?.tpId || '').trim();
+    if (!tpId) return null;
+    return tpList.find((t) => t.id === tpId) || allTp.find((t) => t.id === tpId) || null;
+  };
+
+  const getAssessmentsForSet = (setId: string) => {
+    const targetCourseId = `soal_${setId}`;
+    return assessments.filter((a) => a.courseId === targetCourseId && a.studentId);
+  };
+
+  const getSyncedCountForTpTarget = (
+    tp: TujuanPembelajaranItem | null,
+    resolvedKind: SumatifTargetKind | null
+  ): number => {
+    if (!tp || !resolvedKind) return 0;
+    const syncedStudentIds = new Set<string>();
+    mysqlSumatifList.forEach((item) => {
+      if (item.tahunPelajaran !== activeTahunPelajaran || item.semester !== activeSemester) return;
+      const matchesTp =
+        (item.tpId && item.tpId === tp.id) ||
+        (tp.kodeTp && item.tpKode && item.tpKode === tp.kodeTp);
+      if (!matchesTp) return;
+      const isPraktikRow = item.jenis === 'Praktik';
+      const isSumatifTpRow =
+        !isPraktikRow &&
+        item.jenis !== 'Sumatif Tengah Semester' &&
+        item.jenis !== 'Sumatif Akhir Semester';
+      if (resolvedKind === 'praktikum' ? !isPraktikRow : !isSumatifTpRow) return;
+      Object.entries(item.scores || {}).forEach(([sid, val]) => {
+        if (val !== undefined && val !== null && Number.isFinite(Number(val))) {
+          syncedStudentIds.add(sid);
+        }
+      });
+    });
+    return syncedStudentIds.size;
+  };
+
+  const syncSoalSetScoresToSumatif = async (
+    set: SoalSet,
+    options?: { explicitKind?: SumatifTargetKind; silentIfEmpty?: boolean }
+  ) => {
+    if (getSetSoalType(set) !== 'sumatif') return;
+    const tp = getMatchedTpForSet(set.id);
+    if (!tp) {
+      if (!options?.silentIfEmpty) {
+        showToast('Pilih Tujuan Pembelajaran (TP) terlebih dahulu pada kartu Soal Sumatif ini.');
+      }
+      return;
+    }
+
+    const link = setTpLinks[set.id];
+    const resolved = resolveSumatifTargetForTp(
+      tp,
+      options?.explicitKind || link?.sumatifTargetKind
+    );
+
+    if (resolved.requiresChoice || !resolved.resolvedKind) {
+      setSumatifChoiceModal({ set, tp });
+      return;
+    }
+
+    const setAssessments = getAssessmentsForSet(set.id);
+    if (setAssessments.length === 0) {
+      if (!options?.silentIfEmpty) {
+        showToast(
+          `Tujuan ${resolved.resolvedKind === 'praktikum' ? 'Praktikum TP' : 'Sumatif TP'} (${tp.kodeTp}) aktif. Nilai siswa yang mengerjakan akan langsung masuk otomatis.`
+        );
+      }
+      return;
+    }
+
+    if (!administrasiConnected) {
+      showToast('Database MySQL Administrasi belum terhubung.');
+      return;
+    }
+
+    if (!ensureAuthBeforeWrite()) return;
+
+    const studentMap = new Map(students.map((s) => [s.id, s]));
+    const byKelas = new Map<string, Map<string, number>>();
+    setAssessments.forEach((a) => {
+      const stu = studentMap.get(a.studentId);
+      const kelas = String(a.studentKelas || stu?.kelas || '').trim();
+      if (!kelas) return;
+      const scoreNum = Math.round(Math.max(0, Math.min(100, Number(a.score) || 0)));
+      if (!byKelas.has(kelas)) byKelas.set(kelas, new Map());
+      const clsMap = byKelas.get(kelas)!;
+      const prev = clsMap.get(a.studentId);
+      clsMap.set(a.studentId, prev !== undefined ? Math.max(prev, scoreNum) : scoreNum);
+    });
+
+    if (byKelas.size === 0) {
+      showToast('Belum ada data kelas siswa yang valid untuk disinkronkan.');
+      return;
+    }
+
+    setSyncingSumatifSetId(set.id);
+    setSoalActionError(null);
+    try {
+      let syncedStudents = 0;
+      for (const [kelas, clsMap] of byKelas.entries()) {
+        const entries = Array.from(clsMap.entries()).map(([studentId, score]) => ({
+          studentId,
+          score,
+        }));
+        syncedStudents += entries.length;
+        await syncSumatifScoreToMysql(
+          {
+            tahunPelajaran: activeTahunPelajaran,
+            semester: activeSemester,
+            kelas,
+            tpId: tp.id,
+            tpKode: tp.kodeTp,
+            targetKind: resolved.resolvedKind,
+            soalSetTitle: set.title,
+            overwriteMode: 'highest',
+            entries,
+          },
+          soalAdminToken
+        );
+      }
+      await onRefreshAdministrasi?.();
+      showToast(
+        `Berhasil mengirim nilai ${syncedStudents} siswa ke ${
+          resolved.resolvedKind === 'praktikum' ? 'Praktikum TP' : 'Sumatif TP'
+        } (${tp.kodeTp}).`
+      );
+    } catch (err: any) {
+      setSoalActionError(err?.message || 'Gagal menyinkronkan nilai Soal Sumatif ke MySQL.');
+    } finally {
+      setSyncingSumatifSetId(null);
+    }
+  };
+
   const saveSetTpLink = async (setId: string, tpId: string) => {
-    const existingType = setTpLinks[setId]?.soalType || 'biasa';
-    await saveSetConfigLink(setId, tpId, existingType);
+    const existing = setTpLinks[setId];
+    const existingType = existing?.soalType || 'biasa';
+    const nextLink = await saveSetConfigLink(setId, tpId, existingType);
+    if (existingType === 'sumatif' && nextLink?.tpId && nextLink?.sumatifTargetKind) {
+      const targetSet = soalSets.find((s) => s.id === setId);
+      if (targetSet && getAssessmentsForSet(setId).length > 0 && soalAdminToken) {
+        await syncSoalSetScoresToSumatif(targetSet, {
+          explicitKind: nextLink.sumatifTargetKind,
+          silentIfEmpty: true,
+        });
+      }
+    }
+  };
+
+  const handleSelectSumatifTargetKind = async (
+    set: SoalSet,
+    kind: SumatifTargetKind
+  ) => {
+    const existingTpId = setTpLinks[set.id]?.tpId || '';
+    if (!existingTpId) return;
+    await saveSetConfigLink(set.id, existingTpId, 'sumatif', {
+      silent: true,
+      sumatifTargetKind: kind,
+    });
+    const hasCompleted = getAssessmentsForSet(set.id).length > 0;
+    if (hasCompleted && soalAdminToken) {
+      await syncSoalSetScoresToSumatif(set, { explicitKind: kind });
+    } else {
+      showToast(
+        `Tujuan nilai diatur ke ${kind === 'praktikum' ? 'Praktikum TP' : 'Sumatif TP'}. Nilai siswa yang selesai mengerjakan akan otomatis dikirim ke kolom tersebut.`
+      );
+    }
   };
 
   // Create / Edit SoalSet Modal
@@ -485,6 +687,7 @@ export default function AdminSoal({
   const [setKelas, setSetKelas] = useState('Semua Kelas');
   const [setTpId, setSetTpId] = useState('');
   const [setSoalType, setSetSoalType] = useState<SoalSetType>('biasa');
+  const [setSumatifTargetKind, setSetSumatifTargetKind] = useState<SumatifTargetKind | ''>('');
   const [setIsActive, setSetIsActive] = useState(true);
   const [isSavingSet, setIsSavingSet] = useState(false);
 
@@ -493,6 +696,7 @@ export default function AdminSoal({
   const [cfgSoalType, setCfgSoalType] = useState<SoalSetType>('biasa');
   const [cfgKelas, setCfgKelas] = useState('Semua Kelas');
   const [cfgTpId, setCfgTpId] = useState('');
+  const [cfgSumatifTargetKind, setCfgSumatifTargetKind] = useState<SumatifTargetKind | ''>('');
   const [cfgTimerMode, setCfgTimerMode] = useState<'per_judul' | 'per_soal'>('per_judul');
   const [cfgTitleMinutes, setCfgTitleMinutes] = useState(15);
   const [cfgTitleSeconds, setCfgTitleSeconds] = useState(0);
@@ -502,6 +706,13 @@ export default function AdminSoal({
   const [cfgShuffle, setCfgShuffle] = useState(false);
   const [cfgIsActive, setCfgIsActive] = useState(true);
   const [isSavingCfg, setIsSavingCfg] = useState(false);
+
+  // Sumatif target sync state & modal (when TP has both Sumatif & Praktikum)
+  const [syncingSumatifSetId, setSyncingSumatifSetId] = useState<string | null>(null);
+  const [sumatifChoiceModal, setSumatifChoiceModal] = useState<{
+    set: SoalSet;
+    tp: TujuanPembelajaranItem;
+  } | null>(null);
 
   // Manual Add / Edit Question Modal
   const [isQModalOpen, setIsQModalOpen] = useState(false);
@@ -778,6 +989,7 @@ export default function AdminSoal({
     setSetKelas('Semua Kelas');
     setSetTpId('');
     setSetSoalType('biasa');
+    setSetSumatifTargetKind('');
     setSetIsActive(true);
     setIsSetModalOpen(true);
   };
@@ -790,6 +1002,7 @@ export default function AdminSoal({
     const existingLink = setTpLinks[s.id];
     setSetTpId(existingLink?.tpId || '');
     setSetSoalType(getSetSoalType(s));
+    setSetSumatifTargetKind(existingLink?.sumatifTargetKind || '');
     setSetIsActive(s.isActive);
     setIsSetModalOpen(true);
   };
@@ -811,8 +1024,22 @@ export default function AdminSoal({
             isActive: setIsActive,
           }),
         });
-        await saveSetConfigLink(editingSet.id, setTpId, setSoalType, { silent: true });
+        const savedLink = await saveSetConfigLink(editingSet.id, setTpId, setSoalType, {
+          silent: true,
+          sumatifTargetKind: setSoalType === 'sumatif' ? (setSumatifTargetKind || null) : null,
+        });
         await onRefreshSoal?.();
+        if (
+          setSoalType === 'sumatif' &&
+          savedLink?.tpId &&
+          savedLink?.sumatifTargetKind &&
+          getAssessmentsForSet(editingSet.id).length > 0
+        ) {
+          await syncSoalSetScoresToSumatif(editingSet, {
+            explicitKind: savedLink.sumatifTargetKind,
+            silentIfEmpty: true,
+          });
+        }
         showToast(
           setSoalType === 'sumatif'
             ? 'Kartu Soal Sumatif berhasil diperbarui.'
@@ -835,7 +1062,10 @@ export default function AdminSoal({
           }),
         });
         if (res?.set?.id) {
-          await saveSetConfigLink(res.set.id, setTpId, setSoalType, { silent: true });
+          await saveSetConfigLink(res.set.id, setTpId, setSoalType, {
+            silent: true,
+            sumatifTargetKind: setSoalType === 'sumatif' ? (setSumatifTargetKind || null) : null,
+          });
         }
         await onRefreshSoal?.();
         if (res?.set?.id) setSelectedSetId(res.set.id);
@@ -911,7 +1141,10 @@ export default function AdminSoal({
 
       const sourceLink = setTpLinks[sourceSet.id];
       const sourceType = getSetSoalType(sourceSet);
-      await saveSetConfigLink(newSetId, sourceLink?.tpId || '', sourceType, { silent: true });
+      await saveSetConfigLink(newSetId, sourceLink?.tpId || '', sourceType, {
+        silent: true,
+        sumatifTargetKind: sourceLink?.sumatifTargetKind || null,
+      });
 
       await onRefreshSoal?.();
       showToast(
@@ -944,6 +1177,7 @@ export default function AdminSoal({
     setCfgSoalType(getSetSoalType(s));
     setCfgKelas(s.kelas || 'Semua Kelas');
     setCfgTpId(setTpLinks[s.id]?.tpId || '');
+    setCfgSumatifTargetKind(setTpLinks[s.id]?.sumatifTargetKind || '');
     setCfgTimerMode(s.timerMode || 'per_judul');
     const totalSec = s.titleTimerSeconds ?? 900;
     setCfgTitleMinutes(Math.floor(totalSec / 60));
@@ -975,8 +1209,22 @@ export default function AdminSoal({
           isActive: cfgIsActive,
         }),
       });
-      await saveSetConfigLink(settingsModalSet.id, cfgTpId, cfgSoalType, { silent: true });
+      const savedLink = await saveSetConfigLink(settingsModalSet.id, cfgTpId, cfgSoalType, {
+        silent: true,
+        sumatifTargetKind: cfgSoalType === 'sumatif' ? (cfgSumatifTargetKind || null) : null,
+      });
       await onRefreshSoal?.();
+      if (
+        cfgSoalType === 'sumatif' &&
+        savedLink?.tpId &&
+        savedLink?.sumatifTargetKind &&
+        getAssessmentsForSet(settingsModalSet.id).length > 0
+      ) {
+        await syncSoalSetScoresToSumatif(settingsModalSet, {
+          explicitKind: savedLink.sumatifTargetKind,
+          silentIfEmpty: true,
+        });
+      }
       setSettingsModalSet(null);
       showToast('Pengaturan kartu, jenis soal, & timer berhasil disimpan.');
     } catch (err: any) {
@@ -2157,6 +2405,15 @@ export default function AdminSoal({
                   (acc, q) => acc + (q.timerSeconds > 0 ? q.timerSeconds : set.defaultQuestionTimerSeconds || 0),
                   0
                 );
+                const cardTp = getMatchedTpForSet(set.id);
+                const cardTarget = isSumatif
+                  ? resolveSumatifTargetForTp(cardTp, setTpLinks[set.id]?.sumatifTargetKind)
+                  : null;
+                const cardAssessmentsCount = isSumatif ? getAssessmentsForSet(set.id).length : 0;
+                const cardSyncedCount =
+                  isSumatif && cardTarget?.resolvedKind
+                    ? getSyncedCountForTpTarget(cardTp, cardTarget.resolvedKind)
+                    : 0;
 
                 return (
                   <div
@@ -2274,6 +2531,108 @@ export default function AdminSoal({
                             </option>
                           ))}
                         </select>
+                        {isSumatif && (
+                          <div className="pt-1.5 space-y-1.5">
+                            {!cardTp ? (
+                              <p className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                Pilih TP agar nilai siswa otomatis dikirim ke Sumatif/Praktikum TP.
+                              </p>
+                            ) : cardTarget && (cardTarget.hasBoth || (!cardTarget.tpIsSumatif && !cardTarget.tpIsPraktikum)) ? (
+                              <div className="space-y-1">
+                                <p
+                                  className={`text-[10px] font-black ${
+                                    cardTarget.requiresChoice
+                                      ? 'text-amber-700 dark:text-amber-300'
+                                      : 'text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {cardTarget.requiresChoice
+                                    ? 'TP punya Sumatif & Praktikum — pilih dahulu:'
+                                    : 'Target Nilai TP:'}
+                                </p>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSelectSumatifTargetKind(set, 'sumatif')}
+                                    className={`px-2 py-1 rounded-lg text-[10px] font-black border transition-all cursor-pointer ${
+                                      cardTarget.resolvedKind === 'sumatif'
+                                        ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                                        : 'bg-white/85 dark:bg-slate-900/85 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:border-rose-400'
+                                    }`}
+                                  >
+                                    Sumatif TP
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSelectSumatifTargetKind(set, 'praktikum')}
+                                    className={`px-2 py-1 rounded-lg text-[10px] font-black border transition-all cursor-pointer ${
+                                      cardTarget.resolvedKind === 'praktikum'
+                                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                        : 'bg-white/85 dark:bg-slate-900/85 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:border-indigo-400'
+                                    }`}
+                                  >
+                                    Praktikum TP
+                                  </button>
+                                </div>
+                              </div>
+                            ) : cardTarget?.resolvedKind ? (
+                              <div className="flex items-center justify-between gap-2">
+                                <span
+                                  className={`text-[10px] font-black px-2 py-0.5 rounded-md border ${
+                                    cardTarget.resolvedKind === 'praktikum'
+                                      ? 'bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700'
+                                      : 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-700'
+                                  }`}
+                                >
+                                  {cardTarget.resolvedKind === 'praktikum'
+                                    ? 'Otomatis → Praktikum TP'
+                                    : 'Otomatis → Sumatif TP'}
+                                </span>
+                                {cardSyncedCount > 0 && (
+                                  <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                                    {cardSyncedCount} nilai tercatat
+                                  </span>
+                                )}
+                              </div>
+                            ) : null}
+
+                            {cardTp && (
+                              <div className="flex items-center justify-between gap-2 pt-0.5">
+                                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                  {cardAssessmentsCount > 0
+                                    ? `${cardAssessmentsCount} pengerjaan selesai${
+                                        cardSyncedCount > 0 && cardTarget?.hasBoth
+                                          ? ` • ${cardSyncedCount} tercatat`
+                                          : ''
+                                      }`
+                                    : 'Nilai otomatis dikirim saat siswa selesai'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => syncSoalSetScoresToSumatif(set)}
+                                  disabled={syncingSumatifSetId === set.id || !administrasiConnected}
+                                  title={
+                                    !administrasiConnected
+                                      ? 'MySQL Administrasi belum terhubung'
+                                      : 'Kirim nilai siswa yang sudah selesai ke Input Nilai Sumatif/Praktikum'
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center gap-1 transition-all disabled:opacity-45 cursor-pointer shrink-0"
+                                >
+                                  {syncingSumatifSetId === set.id ? (
+                                    <Loader2 size={11} className="animate-spin" />
+                                  ) : (
+                                    <RefreshCw size={11} />
+                                  )}
+                                  <span>
+                                    {cardAssessmentsCount > 0
+                                      ? `Kirim Nilai (${cardAssessmentsCount})`
+                                      : 'Sync ke Nilai'}
+                                  </span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 pt-1 border-t border-slate-200/80 dark:border-slate-700/80">
                         <span>{set.isFullScreen ? '🔒 Wajib Fullscreen (Anti-Curang)' : '🔓 Mode Normal'}</span>
@@ -2389,6 +2748,13 @@ export default function AdminSoal({
         (() => {
           const allQs = questionsBySet[selectedSet.id] || [];
           const selectedType = getSetSoalType(selectedSet);
+          const selectedTp = getMatchedTpForSet(selectedSet.id);
+          const selectedTarget =
+            selectedType === 'sumatif'
+              ? resolveSumatifTargetForTp(selectedTp, setTpLinks[selectedSet.id]?.sumatifTargetKind)
+              : null;
+          const selectedAssessmentsCount =
+            selectedType === 'sumatif' ? getAssessmentsForSet(selectedSet.id).length : 0;
           return (
             <div className="space-y-6">
               {/* Top Navigation & Card Controls */}
@@ -2443,6 +2809,39 @@ export default function AdminSoal({
                             ? `TP: ${setTpLinks[selectedSet.id].tpKode}`
                             : 'Tanpa TP'}
                         </span>
+                        {selectedType === 'sumatif' && selectedTp && selectedTarget?.resolvedKind && (
+                          <span
+                            className={`text-[10px] font-black px-2.5 py-0.5 rounded-lg border ${
+                              selectedTarget.resolvedKind === 'praktikum'
+                                ? 'bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                                : 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                            }`}
+                          >
+                            {selectedTarget.resolvedKind === 'praktikum'
+                              ? 'Target → Praktikum TP'
+                              : 'Target → Sumatif TP'}
+                          </span>
+                        )}
+                        {selectedType === 'sumatif' && selectedTp && selectedTarget?.requiresChoice && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                            Pilih target:
+                            <button
+                              type="button"
+                              onClick={() => handleSelectSumatifTargetKind(selectedSet, 'sumatif')}
+                              className="underline hover:text-rose-700 cursor-pointer"
+                            >
+                              Sumatif
+                            </button>
+                            /
+                            <button
+                              type="button"
+                              onClick={() => handleSelectSumatifTargetKind(selectedSet, 'praktikum')}
+                              className="underline hover:text-indigo-700 cursor-pointer"
+                            >
+                              Praktikum
+                            </button>
+                          </span>
+                        )}
                       </div>
                       <h2 className="text-xl md:text-2xl font-black text-slate-900 dark:text-slate-100 mt-1">{selectedSet.title}</h2>
                       {selectedSet.description && (
@@ -2453,6 +2852,25 @@ export default function AdminSoal({
 
                   {/* Card-level quick actions */}
                   <div className="flex items-center gap-2 flex-wrap">
+                    {selectedType === 'sumatif' && selectedTp && (
+                      <button
+                        onClick={() => syncSoalSetScoresToSumatif(selectedSet)}
+                        disabled={syncingSumatifSetId === selectedSet.id || !administrasiConnected}
+                        className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black transition-all flex items-center gap-1.5 shadow-xs disabled:opacity-45 cursor-pointer"
+                        title="Kirim nilai siswa ke Input Nilai Sumatif/Praktikum TP"
+                      >
+                        {syncingSumatifSetId === selectedSet.id ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <RefreshCw size={14} />
+                        )}
+                        <span>
+                          {selectedAssessmentsCount > 0
+                            ? `Kirim Nilai (${selectedAssessmentsCount})`
+                            : 'Sync ke Nilai'}
+                        </span>
+                      </button>
+                    )}
                     <button
                       onClick={() => toggleSetActive(selectedSet)}
                       className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 shadow-xs ${
@@ -2857,7 +3275,22 @@ export default function AdminSoal({
                 </label>
                 <select
                   value={setTpId}
-                  onChange={(e) => setSetTpId(e.target.value)}
+                  onChange={(e) => {
+                    const nextTpId = e.target.value;
+                    setSetTpId(nextTpId);
+                    const matched = tpList.find((t) => t.id === nextTpId) || allTp.find((t) => t.id === nextTpId);
+                    if (!matched) {
+                      setSetSumatifTargetKind('');
+                    } else if (matched.isSumatif && matched.isPraktikum) {
+                      setSetSumatifTargetKind('');
+                    } else if (matched.isPraktikum && !matched.isSumatif) {
+                      setSetSumatifTargetKind('praktikum');
+                    } else if (matched.isSumatif && !matched.isPraktikum) {
+                      setSetSumatifTargetKind('sumatif');
+                    } else {
+                      setSetSumatifTargetKind('sumatif');
+                    }
+                  }}
                   className="w-full px-4 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand/40"
                 >
                   <option value="">-- Tanpa TP (Default) --</option>
@@ -2867,6 +3300,58 @@ export default function AdminSoal({
                     </option>
                   ))}
                 </select>
+                {setSoalType === 'sumatif' && setTpId && (() => {
+                  const chosenTp = tpList.find((t) => t.id === setTpId) || allTp.find((t) => t.id === setTpId);
+                  if (!chosenTp) return null;
+                  const resolvedModalTarget = resolveSumatifTargetForTp(
+                    chosenTp,
+                    setSumatifTargetKind || undefined
+                  );
+                  if (resolvedModalTarget.hasBoth || (!resolvedModalTarget.tpIsSumatif && !resolvedModalTarget.tpIsPraktikum)) {
+                    return (
+                      <div className="mt-2.5 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/70 space-y-2">
+                        <p className="text-[11px] font-black text-amber-800 dark:text-amber-300">
+                          {resolvedModalTarget.hasBoth
+                            ? 'TP ini memiliki penilaian Sumatif & Praktikum — pilih tujuan pengiriman nilai:'
+                            : 'Pilih tujuan kolom nilai untuk TP ini:'}
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSetSumatifTargetKind('sumatif')}
+                            className={`px-3 py-2 rounded-xl text-xs font-black border transition-all cursor-pointer ${
+                              setSumatifTargetKind === 'sumatif'
+                                ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            Sumatif TP
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSetSumatifTargetKind('praktikum')}
+                            className={`px-3 py-2 rounded-xl text-xs font-black border transition-all cursor-pointer ${
+                              setSumatifTargetKind === 'praktikum'
+                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            Praktikum TP
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 mt-1.5">
+                      Nilai siswa otomatis dikirim ke{' '}
+                      <strong>
+                        {resolvedModalTarget.resolvedKind === 'praktikum' ? 'Praktikum TP' : 'Sumatif TP'}
+                      </strong>{' '}
+                      sesuai pengaturan TP {chosenTp.kodeTp}.
+                    </p>
+                  );
+                })()}
                 {tpList.length === 0 && (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                     Belum ada Tujuan Pembelajaran untuk TA {activeTahunPelajaran}. Anda dapat menambahkannya di Kelola Administrasi &rarr; Tujuan Pembelajaran.
@@ -3026,7 +3511,22 @@ export default function AdminSoal({
                   </label>
                   <select
                     value={cfgTpId}
-                    onChange={(e) => setCfgTpId(e.target.value)}
+                    onChange={(e) => {
+                      const nextTpId = e.target.value;
+                      setCfgTpId(nextTpId);
+                      const matched = tpList.find((t) => t.id === nextTpId) || allTp.find((t) => t.id === nextTpId);
+                      if (!matched) {
+                        setCfgSumatifTargetKind('');
+                      } else if (matched.isSumatif && matched.isPraktikum) {
+                        setCfgSumatifTargetKind('');
+                      } else if (matched.isPraktikum && !matched.isSumatif) {
+                        setCfgSumatifTargetKind('praktikum');
+                      } else if (matched.isSumatif && !matched.isPraktikum) {
+                        setCfgSumatifTargetKind('sumatif');
+                      } else {
+                        setCfgSumatifTargetKind('sumatif');
+                      }
+                    }}
                     className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100"
                   >
                     <option value="">-- Tanpa TP (Default) --</option>
@@ -3036,6 +3536,58 @@ export default function AdminSoal({
                       </option>
                     ))}
                   </select>
+                  {cfgSoalType === 'sumatif' && cfgTpId && (() => {
+                    const chosenTp = tpList.find((t) => t.id === cfgTpId) || allTp.find((t) => t.id === cfgTpId);
+                    if (!chosenTp) return null;
+                    const resolvedCfgTarget = resolveSumatifTargetForTp(
+                      chosenTp,
+                      cfgSumatifTargetKind || undefined
+                    );
+                    if (resolvedCfgTarget.hasBoth || (!resolvedCfgTarget.tpIsSumatif && !resolvedCfgTarget.tpIsPraktikum)) {
+                      return (
+                        <div className="mt-2.5 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/70 space-y-2">
+                          <p className="text-[11px] font-black text-amber-800 dark:text-amber-300">
+                            {resolvedCfgTarget.hasBoth
+                              ? 'TP punya Sumatif & Praktikum — pilih tujuan pengiriman nilai:'
+                              : 'Pilih tujuan kolom nilai untuk TP ini:'}
+                          </p>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setCfgSumatifTargetKind('sumatif')}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-black border transition-all cursor-pointer ${
+                                cfgSumatifTargetKind === 'sumatif'
+                                  ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                              }`}
+                            >
+                              Sumatif TP
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCfgSumatifTargetKind('praktikum')}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-black border transition-all cursor-pointer ${
+                                cfgSumatifTargetKind === 'praktikum'
+                                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                              }`}
+                            >
+                              Praktikum TP
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+                    return (
+                      <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 mt-1.5">
+                        Otomatis dikirim ke{' '}
+                        <strong>
+                          {resolvedCfgTarget.resolvedKind === 'praktikum' ? 'Praktikum TP' : 'Sumatif TP'}
+                        </strong>{' '}
+                        ({chosenTp.kodeTp}).
+                      </p>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -4702,6 +5254,69 @@ export default function AdminSoal({
           </div>
         </div>,
         document.body
+      )}
+
+      {/* ================== MODAL PILIH TARGET SUMATIF / PRAKTIKUM (TP GANDA) ================== */}
+      {sumatifChoiceModal && (
+        <div className="fixed inset-0 bg-slate-900/65 dark:bg-slate-950/80 backdrop-blur-sm z-[135] flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-[2rem] w-full max-w-md p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-black text-slate-900 dark:text-slate-100">
+                  Pilih Tujuan Pengiriman Nilai
+                </h3>
+                <p className="text-xs font-semibold text-slate-600 dark:text-slate-400 mt-1">
+                  TP <strong>{sumatifChoiceModal.tp.kodeTp}</strong> memiliki kolom{' '}
+                  <strong>Sumatif TP</strong> dan <strong>Praktikum TP</strong>. Pilih tujuan nilai untuk kartu{' '}
+                  <strong>{sumatifChoiceModal.set.title}</strong>:
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSumatifChoiceModal(null)}
+                className="p-1.5 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = sumatifChoiceModal;
+                  setSumatifChoiceModal(null);
+                  await handleSelectSumatifTargetKind(target.set, 'sumatif');
+                }}
+                className="p-4 rounded-2xl border-2 border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-left transition-all cursor-pointer"
+              >
+                <div className="font-black text-sm text-rose-700 dark:text-rose-300">
+                  Kirim ke Sumatif TP
+                </div>
+                <p className="text-[11px] font-medium text-slate-600 dark:text-slate-400 mt-1">
+                  Masuk ke kolom Sumatif Lingkup Materi TP {sumatifChoiceModal.tp.kodeTp}.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = sumatifChoiceModal;
+                  setSumatifChoiceModal(null);
+                  await handleSelectSumatifTargetKind(target.set, 'praktikum');
+                }}
+                className="p-4 rounded-2xl border-2 border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-left transition-all cursor-pointer"
+              >
+                <div className="font-black text-sm text-indigo-700 dark:text-indigo-300">
+                  Kirim ke Praktikum TP
+                </div>
+                <p className="text-[11px] font-medium text-slate-600 dark:text-slate-400 mt-1">
+                  Masuk ke kolom Praktik / Praktikum TP {sumatifChoiceModal.tp.kodeTp}.
+                </p>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ================== LIGHTBOX IMAGE PREVIEW ================== */}

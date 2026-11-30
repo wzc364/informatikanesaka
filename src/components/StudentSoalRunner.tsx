@@ -32,7 +32,10 @@ import {
   DEFAULT_SEMESTER,
   DEFAULT_TAHUN_PELAJARAN,
   SemesterType,
+  TujuanPembelajaranItem,
 } from '../administrasiTypes';
+import { syncSumatifScoreToMysql } from '../administrasiApi';
+import { resolveSumatifTargetForTp, SoalSetTpLink, SumatifTargetKind } from '../soalExportUtils';
 
 interface StudentSoalRunnerProps {
   soalSet: SoalSet;
@@ -41,6 +44,10 @@ interface StudentSoalRunnerProps {
   isAdminPreview?: boolean;
   activeTahunPelajaran?: string;
   activeSemester?: SemesterType;
+  soalSetTpLink?: SoalSetTpLink;
+  tpList?: TujuanPembelajaranItem[];
+  administrasiConnected?: boolean;
+  onSumatifSynced?: () => void;
   onExit: () => void;
   onFirestoreError?: (error: unknown, op: 'write' | 'delete', path: string) => void;
   isDarkMode?: boolean;
@@ -63,6 +70,10 @@ export default function StudentSoalRunner({
   isAdminPreview = false,
   activeTahunPelajaran = DEFAULT_TAHUN_PELAJARAN,
   activeSemester = DEFAULT_SEMESTER,
+  soalSetTpLink,
+  tpList,
+  administrasiConnected = false,
+  onSumatifSynced,
   onExit,
   onFirestoreError,
   isDarkMode = false,
@@ -92,6 +103,8 @@ export default function StudentSoalRunner({
     correctCount: number;
     wrongCount: number;
     durationSeconds: number;
+    syncedTpKode?: string;
+    syncedKind?: SumatifTargetKind;
   } | null>(null);
 
   const [startTime] = useState<number>(() => Date.now());
@@ -247,6 +260,9 @@ export default function StudentSoalRunner({
       document.exitFullscreen().catch(() => {});
     }
 
+    let syncedTpKode: string | undefined;
+    let syncedKind: SumatifTargetKind | undefined;
+
     if (!isAdminPreview && currentStudent) {
       try {
         const assessmentId = buildScopedAssessmentDocId(
@@ -287,6 +303,42 @@ export default function StudentSoalRunner({
       } catch (err) {
         onFirestoreError?.(err, 'write', 'assessments');
       }
+
+      const isSumatifSet =
+        soalSetTpLink?.soalType === 'sumatif' || soalSet.soalType === 'sumatif';
+      const linkedTpId = (soalSetTpLink?.tpId || '').trim();
+      const studentKelas = String(currentStudent.kelas || '').trim();
+      if (isSumatifSet && linkedTpId && studentKelas && administrasiConnected) {
+        const matchedTp =
+          tpList?.find((t) => t.id === linkedTpId) ||
+          ({
+            id: linkedTpId,
+            kodeTp: soalSetTpLink?.tpKode || '',
+            isSumatif: true,
+            isPraktikum: false,
+          } as const);
+        const target = resolveSumatifTargetForTp(matchedTp, soalSetTpLink?.sumatifTargetKind);
+        if (target.resolvedKind) {
+          try {
+            const syncRes = await syncSumatifScoreToMysql({
+              tahunPelajaran: activeTahunPelajaran,
+              semester: activeSemester,
+              kelas: studentKelas,
+              tpId: linkedTpId,
+              tpKode: target.tpKode || soalSetTpLink?.tpKode || '',
+              targetKind: target.resolvedKind,
+              soalSetTitle: soalSet.title,
+              overwriteMode: 'highest',
+              entries: [{ studentId: currentStudent.id, score }],
+            });
+            syncedTpKode = target.tpKode || soalSetTpLink?.tpKode || '';
+            syncedKind = syncRes?.targetKind || target.resolvedKind;
+            onSumatifSynced?.();
+          } catch (syncErr) {
+            console.warn('Auto-sync nilai sumatif TP gagal (dapat disinkronkan admin):', syncErr);
+          }
+        }
+      }
     }
 
     setFinalResult({
@@ -294,6 +346,8 @@ export default function StudentSoalRunner({
       correctCount,
       wrongCount,
       durationSeconds,
+      syncedTpKode,
+      syncedKind,
     });
     setIsCompleted(true);
     setIsSubmitting(false);
@@ -408,6 +462,13 @@ export default function StudentSoalRunner({
                 <p className="text-xs text-slate-600 dark:text-slate-300">
                   Guru menyembunyikan skor sementara pada paket soal ini. Nilai telah dikirim ke sistem guru.
                 </p>
+              </div>
+            )}
+
+            {finalResult.syncedKind && (
+              <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-xl px-4 py-2.5 text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                Nilai otomatis tercatat ke {finalResult.syncedKind === 'praktikum' ? 'Praktikum TP' : 'Sumatif TP'}
+                {finalResult.syncedTpKode ? ` (${finalResult.syncedTpKode})` : ''}.
               </div>
             )}
 

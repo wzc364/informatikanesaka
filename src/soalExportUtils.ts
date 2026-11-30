@@ -1,13 +1,76 @@
 import { SemesterType } from './administrasiTypes';
 import { SoalSetType } from './types';
 
+export type SumatifTargetKind = 'sumatif' | 'praktikum';
+
 export interface SoalSetTpLink {
   tpId?: string;
   tpKode?: string;
   tpDeskripsi?: string;
   tahunPelajaran?: string;
   soalType?: SoalSetType;
+  sumatifTargetKind?: SumatifTargetKind;
   updatedAt?: string;
+}
+
+export interface ResolvedSumatifTarget {
+  hasTp: boolean;
+  tpId: string;
+  tpKode: string;
+  tpIsSumatif: boolean;
+  tpIsPraktikum: boolean;
+  hasBoth: boolean;
+  requiresChoice: boolean;
+  resolvedKind: SumatifTargetKind | null;
+}
+
+export function resolveSumatifTargetForTp(
+  tp: { id: string; kodeTp?: string; isSumatif?: boolean; isPraktikum?: boolean } | null | undefined,
+  configuredKind?: SumatifTargetKind
+): ResolvedSumatifTarget {
+  if (!tp || !tp.id) {
+    return {
+      hasTp: false,
+      tpId: '',
+      tpKode: '',
+      tpIsSumatif: false,
+      tpIsPraktikum: false,
+      hasBoth: false,
+      requiresChoice: false,
+      resolvedKind: null,
+    };
+  }
+  const tpIsSumatif = Boolean(tp.isSumatif);
+  const tpIsPraktikum = Boolean(tp.isPraktikum);
+  const hasBoth = tpIsSumatif && tpIsPraktikum;
+
+  let resolvedKind: SumatifTargetKind | null = null;
+  let requiresChoice = false;
+
+  if (hasBoth) {
+    if (configuredKind === 'sumatif' || configuredKind === 'praktikum') {
+      resolvedKind = configuredKind;
+    } else {
+      requiresChoice = true;
+    }
+  } else if (tpIsPraktikum && !tpIsSumatif) {
+    resolvedKind = 'praktikum';
+  } else if (tpIsSumatif && !tpIsPraktikum) {
+    resolvedKind = 'sumatif';
+  } else {
+    resolvedKind = configuredKind === 'praktikum' ? 'praktikum' : 'sumatif';
+  }
+
+  return {
+    hasTp: true,
+    tpId: tp.id,
+    tpKode: tp.kodeTp || '',
+    tpIsSumatif,
+    tpIsPraktikum,
+    hasBoth,
+    requiresChoice,
+    resolvedKind,
+  };
 }
 
 export interface AsesmenHarianSoalLink {

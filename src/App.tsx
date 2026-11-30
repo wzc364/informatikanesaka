@@ -4879,6 +4879,12 @@ export default function App() {
           currentStudent={currentStudent}
           activeTahunPelajaran={activeTahunPelajaran}
           activeSemester={activeSemester}
+          soalSetTpLink={soalSetTpLinks[selectedSoalSet.id]}
+          tpList={administrasiDbStatus.connected ? mysqlAdministrasiData.tp : []}
+          administrasiConnected={administrasiDbStatus.connected}
+          onSumatifSynced={() => {
+            fetchAdministrasiFromMysql();
+          }}
           isAdminPreview={isAdmin || isPreviewingSoal}
           isDarkMode={isDarkMode}
           onToggleDarkMode={toggleDarkMode}
@@ -9547,12 +9553,16 @@ export default function App() {
                 activeTahunPelajaran={activeTahunPelajaran}
                 activeSemester={activeSemester}
                 assessments={scopedAssessments}
+                students={scopedStudents}
                 soalDbConfigured={soalDbConfigured}
                 soalDbError={soalDbError}
                 soalAdminToken={soalAdminToken}
                 onSetSoalAdminToken={setSoalAdminToken}
                 onRefreshSoal={fetchSoalFromMysql}
                 mysqlTpList={administrasiDbStatus.connected ? mysqlAdministrasiData.tp : undefined}
+                administrasiConnected={administrasiDbStatus.connected}
+                mysqlSumatifList={administrasiDbStatus.connected ? mysqlAdministrasiData.sumatif : []}
+                onRefreshAdministrasi={fetchAdministrasiFromMysql}
                 onPreviewSet={(set) => {
                   setActiveSoalSetId(set.id);
                   sessionStorage.setItem('activeSoalSetId', set.id);

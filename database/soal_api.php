@@ -1653,6 +1653,179 @@ try {
             break;
         }
 
+        case 'administrasi_sync_sumatif_score': {
+            $ta = normalizeTaPhp($body['tahunPelajaran'] ?? '');
+            $sem = normalizeSemesterPhp($body['semester'] ?? '');
+            $kelas = trim((string)($body['kelas'] ?? ''));
+            $tpId = trim((string)($body['tpId'] ?? ''));
+            $fallbackTpKode = trim((string)($body['tpKode'] ?? ''));
+            $reqKindRaw = trim((string)($body['targetKind'] ?? ''));
+            $requestedKind = ($reqKindRaw === 'praktikum' || $reqKindRaw === 'sumatif') ? $reqKindRaw : null;
+            $soalSetTitle = trim((string)($body['soalSetTitle'] ?? ''));
+            $owRaw = trim((string)($body['overwriteMode'] ?? 'highest'));
+            $overwriteMode = ($owRaw === 'latest' || $owRaw === 'fill_empty') ? $owRaw : 'highest';
+            $isAdminReq = !empty($body['isAdmin']);
+            $entries = isset($body['entries']) && is_array($body['entries']) ? $body['entries'] : [];
+
+            if ($kelas === '' || $tpId === '' || count($entries) === 0) {
+                http_response_code(400);
+                echo json_encode(['error' => 'Parameter kelas, tpId, dan entries wajib diisi.']);
+                break;
+            }
+            if (!$isAdminReq && count($entries) !== 1) {
+                http_response_code(401);
+                echo json_encode(['error' => 'Sesi admin MySQL belum terverifikasi untuk sinkronisasi massal.', 'code' => 'ADMIN_UNAUTHORIZED']);
+                break;
+            }
+
+            $slugPart = function (string $val): string {
+                return preg_replace('/[^a-zA-Z0-9_-]+/', '-', trim($val));
+            };
+
+            $pdo->beginTransaction();
+            try {
+                $qTp = $pdo->prepare('SELECT * FROM tujuan_pembelajaran WHERE id = ? LIMIT 1');
+                $qTp->execute([$tpId]);
+                $tpRow = $qTp->fetch();
+                if (!$tpRow && !$isAdminReq) {
+                    $pdo->rollBack();
+                    http_response_code(404);
+                    echo json_encode(['error' => 'Tujuan Pembelajaran terkait tidak ditemukan di MySQL.']);
+                    break;
+                }
+
+                $tpIsSumatif = !empty($tpRow['is_sumatif']);
+                $tpIsPraktikum = !empty($tpRow['is_praktikum']);
+
+                $effectiveKind = $requestedKind;
+                if ($tpIsSumatif && !$tpIsPraktikum) {
+                    $effectiveKind = 'sumatif';
+                } elseif ($tpIsPraktikum && !$tpIsSumatif) {
+                    $effectiveKind = 'praktikum';
+                } elseif ($tpIsSumatif && $tpIsPraktikum) {
+                    if ($effectiveKind === null) {
+                        $pdo->rollBack();
+                        http_response_code(400);
+                        echo json_encode(['error' => 'TP memiliki penilaian Sumatif & Praktikum. Pilih tujuan Sumatif atau Praktikum terlebih dahulu.']);
+                        break;
+                    }
+                } elseif ($effectiveKind === null) {
+                    $effectiveKind = 'sumatif';
+                }
+
+                if (!$isAdminReq && count($entries) === 1) {
+                    $totalStu = (int)$pdo->query('SELECT COUNT(*) FROM students')->fetchColumn();
+                    if ($totalStu > 0) {
+                        $sidCheck = trim((string)($entries[0]['studentId'] ?? ''));
+                        $qStu = $pdo->prepare('SELECT id FROM students WHERE id = ? LIMIT 1');
+                        $qStu->execute([$sidCheck]);
+                        if (!$qStu->fetch()) {
+                            $pdo->rollBack();
+                            http_response_code(404);
+                            echo json_encode(['error' => 'Data siswa tidak ditemukan di MySQL.']);
+                            break;
+                        }
+                    }
+                }
+
+                $resolvedTpKode = trim((string)($tpRow['kode_tp'] ?? $fallbackTpKode));
+                $desiredJenis = $effectiveKind === 'praktikum' ? 'Praktik' : 'Sumatif Lingkup Materi';
+                $autoPrefix = $effectiveKind === 'praktikum' ? 'auto_praktik__' : 'auto_sumatif__';
+                $autoId = $autoPrefix . $slugPart($ta) . '__' . $sem . '__' . $slugPart($kelas) . '__' . $slugPart($tpId);
+
+                $qSum = $pdo->prepare('SELECT * FROM nilai_sumatif WHERE tahun_pelajaran = ? AND semester = ? AND kelas = ? FOR UPDATE');
+                $qSum->execute([$ta, $sem, $kelas]);
+                $sumRows = $qSum->fetchAll();
+
+                $matching = [];
+                foreach ($sumRows as $r) {
+                    $rJenis = (string)($r['jenis'] ?? '');
+                    if ($rJenis === 'Sumatif Tengah Semester' || $rJenis === 'Sumatif Akhir Semester') {
+                        continue;
+                    }
+                    $matchesKind = $effectiveKind === 'praktikum' ? ($rJenis === 'Praktik') : ($rJenis !== 'Praktik');
+                    if (!$matchesKind) {
+                        continue;
+                    }
+                    $rTpId = trim((string)($r['tp_id'] ?? ''));
+                    $rTpKode = strtoupper(trim((string)($r['tp_kode'] ?? '')));
+                    if (($rTpId !== '' && $rTpId === $tpId) || ($resolvedTpKode !== '' && $rTpKode === strtoupper($resolvedTpKode))) {
+                        $matching[] = $r;
+                    }
+                }
+
+                $preferred = null;
+                foreach ($matching as $m) {
+                    if ((string)$m['id'] === $autoId) {
+                        $preferred = $m;
+                        break;
+                    }
+                }
+                if ($preferred === null && count($matching) > 0) {
+                    $preferred = $matching[0];
+                }
+
+                $existingItem = $preferred ? mapSumatifRowPhp($preferred) : null;
+                $targetId = $existingItem ? (string)$existingItem['id'] : $autoId;
+                $mergedScores = ($existingItem && is_array($existingItem['scores'])) ? $existingItem['scores'] : [];
+
+                $updatedCount = 0;
+                foreach ($entries as $ent) {
+                    if (!is_array($ent)) continue;
+                    $sid = trim((string)($ent['studentId'] ?? ''));
+                    if ($sid === '' || !isset($ent['score']) || !is_numeric($ent['score'])) continue;
+                    $cleanScore = (int)round(max(0, min(100, (float)$ent['score'])));
+                    $hasPrev = array_key_exists($sid, $mergedScores) && $mergedScores[$sid] !== '' && $mergedScores[$sid] !== null && is_numeric($mergedScores[$sid]);
+                    $prevNum = $hasPrev ? (float)$mergedScores[$sid] : null;
+
+                    if ($overwriteMode === 'fill_empty' && $hasPrev) {
+                        continue;
+                    }
+                    if ($overwriteMode === 'highest' && $hasPrev) {
+                        $nextVal = max($prevNum, $cleanScore);
+                        if ($nextVal != $prevNum) {
+                            $mergedScores[$sid] = $nextVal;
+                            $updatedCount++;
+                        }
+                    } else {
+                        $mergedScores[$sid] = $cleanScore;
+                        $updatedCount++;
+                    }
+                }
+
+                $todayIso = gmdate('Y-m-d');
+                $saved = upsertAdministrasiPhp($pdo, 'sumatif', [
+                    'id' => $targetId,
+                    'tahunPelajaran' => $ta,
+                    'semester' => $sem,
+                    'kelas' => $kelas,
+                    'judul' => $existingItem['judul'] ?? ($resolvedTpKode !== '' ? $resolvedTpKode : ($soalSetTitle !== '' ? $soalSetTitle : 'Sumatif')),
+                    'jenis' => $existingItem['jenis'] ?? $desiredJenis,
+                    'tanggal' => $existingItem['tanggal'] ?? $todayIso,
+                    'tpId' => $existingItem['tpId'] ?? $tpId,
+                    'tpKode' => $existingItem['tpKode'] ?? $resolvedTpKode,
+                    'bobot' => $existingItem['bobot'] ?? 1,
+                    'scores' => $mergedScores,
+                    'notes' => $existingItem['notes'] ?? [],
+                    'createdAt' => $existingItem['createdAt'] ?? $now,
+                    'updatedAt' => $now,
+                ], $targetId, $now);
+
+                $pdo->commit();
+                echo json_encode([
+                    'ok' => true,
+                    'id' => $saved['id'],
+                    'targetKind' => $effectiveKind,
+                    'updatedCount' => $updatedCount,
+                    'item' => $saved['item'],
+                ], JSON_UNESCAPED_UNICODE);
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                throw $e;
+            }
+            break;
+        }
+
         default: {
             http_response_code(404);
             echo json_encode(['error' => 'Action tidak dikenal.']);
