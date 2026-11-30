@@ -75,6 +75,14 @@ try {
     exit;
 }
 
+function safeJsonDecodePhp($raw, $fallback = []) {
+    if (!is_string($raw) || trim($raw) === '') {
+        return $fallback;
+    }
+    $dec = json_decode($raw, true);
+    return is_array($dec) ? $dec : $fallback;
+}
+
 function ensureTables(PDO $pdo): void {
     $pdo->exec("
         CREATE TABLE IF NOT EXISTS `soal_sets` (

@@ -5628,41 +5628,38 @@ export default function App() {
 
     const setQuestions = soalQuestions.filter(q => q.setId === selectedSoalSet.id);
     return (
-      <>
-        <StudentSoalRunner
-          soalSet={selectedSoalSet}
-          questions={setQuestions}
-          currentStudent={currentStudent}
-          activeTahunPelajaran={activeTahunPelajaran}
-          activeSemester={activeSemester}
-          soalSetTpLink={soalSetTpLinks[selectedSoalSet.id]}
-          tpList={administrasiDbStatus.connected ? mysqlAdministrasiData.tp : (studentTpList.length > 0 ? studentTpList : firestoreAdministrasiData.tp)}
-          asesmenHarianSoalLinks={asesmenHarianSoalLinks}
-          agendaList={activeAdministrasiData.agenda}
-          administrasiConnected={administrasiDbStatus.connected}
-          onSumatifSynced={() => {
-            if (administrasiDbStatus.connected) {
-              fetchAdministrasiFromMysql();
-            }
-          }}
-          isAdminPreview={isAdmin || isPreviewingSoal}
-          isDarkMode={isDarkMode}
-          onToggleDarkMode={toggleDarkMode}
-          onExit={() => {
-            setIsPreviewingSoal(false);
-            if (isAdmin) {
-              setAdminTab('questions');
-              setCurrentPage('admin');
-            } else {
-              setCurrentPage('student_dashboard');
-            }
-          }}
-          onFirestoreError={(err, op, path) =>
-            handleFirestoreError(err, op === 'delete' ? OperationType.DELETE : OperationType.WRITE, path)
+      <StudentSoalRunner
+        soalSet={selectedSoalSet}
+        questions={setQuestions}
+        currentStudent={currentStudent}
+        activeTahunPelajaran={activeTahunPelajaran}
+        activeSemester={activeSemester}
+        soalSetTpLink={soalSetTpLinks[selectedSoalSet.id]}
+        tpList={administrasiDbStatus.connected ? mysqlAdministrasiData.tp : (studentTpList.length > 0 ? studentTpList : firestoreAdministrasiData.tp)}
+        asesmenHarianSoalLinks={asesmenHarianSoalLinks}
+        agendaList={activeAdministrasiData.agenda}
+        administrasiConnected={administrasiDbStatus.connected}
+        onSumatifSynced={() => {
+          if (administrasiDbStatus.connected) {
+            fetchAdministrasiFromMysql();
           }
-        />
-        {forceFullscreenOverlay}
-      </>
+        }}
+        isAdminPreview={isAdmin || isPreviewingSoal}
+        isDarkMode={isDarkMode}
+        onToggleDarkMode={toggleDarkMode}
+        onExit={() => {
+          setIsPreviewingSoal(false);
+          if (isAdmin) {
+            setAdminTab('questions');
+            setCurrentPage('admin');
+          } else {
+            setCurrentPage('student_dashboard');
+          }
+        }}
+        onFirestoreError={(err, op, path) =>
+          handleFirestoreError(err, op === 'delete' ? OperationType.DELETE : OperationType.WRITE, path)
+        }
+      />
     );
   }
 
