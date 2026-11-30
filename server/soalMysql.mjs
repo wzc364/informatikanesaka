@@ -430,6 +430,7 @@ async function ensureSchema() {
         \`title_timer_seconds\` INT NOT NULL DEFAULT 900,
         \`default_question_timer_seconds\` INT NOT NULL DEFAULT 30,
         \`shuffle_questions\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`max_attempts\` INT NOT NULL DEFAULT 1,
         \`passing_score\` INT NULL,
         \`created_at\` VARCHAR(40) NOT NULL,
         \`updated_at\` VARCHAR(40) NOT NULL,
@@ -438,6 +439,15 @@ async function ensureSchema() {
         INDEX \`idx_soal_sets_updated\` (\`updated_at\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+
+    const [maxAttemptCols] = await activePool.execute(
+      "SHOW COLUMNS FROM `soal_sets` LIKE 'max_attempts'"
+    );
+    if (!Array.isArray(maxAttemptCols) || maxAttemptCols.length === 0) {
+      await activePool.execute(
+        "ALTER TABLE `soal_sets` ADD COLUMN `max_attempts` INT NOT NULL DEFAULT 1 AFTER `shuffle_questions`"
+      );
+    }
 
     await activePool.execute(`
       CREATE TABLE IF NOT EXISTS \`soal_questions\` (
@@ -576,6 +586,10 @@ function mapSetRow(row) {
     titleTimerSeconds: Number(row.title_timer_seconds ?? 900),
     defaultQuestionTimerSeconds: Number(row.default_question_timer_seconds ?? 30),
     shuffleQuestions: Boolean(Number(row.shuffle_questions)),
+    maxAttempts:
+      row.max_attempts !== undefined && row.max_attempts !== null
+        ? Math.max(0, Number(row.max_attempts))
+        : 1,
     ...(row.passing_score !== null && row.passing_score !== undefined
       ? { passingScore: Number(row.passing_score) }
       : {}),
@@ -1117,13 +1131,17 @@ export async function handleSoalApiRequest({ method, subPath, body, authHeader }
         Number(body?.defaultQuestionTimerSeconds ?? 30) || 30
       );
       const shuffleQuestions = body?.shuffleQuestions ? 1 : 0;
+      const maxAttempts =
+        body?.maxAttempts !== undefined
+          ? Math.max(0, Math.min(99, Number(body.maxAttempts) || 0))
+          : 1;
 
       await activePool.execute(
         `INSERT INTO soal_sets (
           id, title, description, kelas, is_active, is_full_screen, is_score_visible,
           timer_mode, title_timer_seconds, default_question_timer_seconds, shuffle_questions,
-          created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          max_attempts, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           title,
@@ -1136,6 +1154,7 @@ export async function handleSoalApiRequest({ method, subPath, body, authHeader }
           titleTimerSeconds,
           defaultQuestionTimerSeconds,
           shuffleQuestions,
+          maxAttempts,
           now,
           now,
         ]
@@ -1206,12 +1225,16 @@ export async function handleSoalApiRequest({ method, subPath, body, authHeader }
           : existing.shuffleQuestions
           ? 1
           : 0;
+      const maxAttempts =
+        body?.maxAttempts !== undefined
+          ? Math.max(0, Math.min(99, Number(body.maxAttempts) || 0))
+          : existing.maxAttempts ?? 1;
 
       await activePool.execute(
         `UPDATE soal_sets
          SET title = ?, description = ?, kelas = ?, is_active = ?, is_full_screen = ?,
              is_score_visible = ?, timer_mode = ?, title_timer_seconds = ?,
-             default_question_timer_seconds = ?, shuffle_questions = ?, updated_at = ?
+             default_question_timer_seconds = ?, shuffle_questions = ?, max_attempts = ?, updated_at = ?
          WHERE id = ?`,
         [
           title,
@@ -1224,6 +1247,7 @@ export async function handleSoalApiRequest({ method, subPath, body, authHeader }
           titleTimerSeconds,
           defaultQuestionTimerSeconds,
           shuffleQuestions,
+          maxAttempts,
           now,
           setId,
         ]
@@ -1293,8 +1317,8 @@ export async function handleSoalApiRequest({ method, subPath, body, authHeader }
             `INSERT INTO soal_sets (
               id, title, description, kelas, is_active, is_full_screen, is_score_visible,
               timer_mode, title_timer_seconds, default_question_timer_seconds, shuffle_questions,
-              created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              max_attempts, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               targetSetId,
               title,
@@ -1307,6 +1331,9 @@ export async function handleSoalApiRequest({ method, subPath, body, authHeader }
               Math.max(0, Number(ns.titleTimerSeconds ?? 900) || 0),
               Math.max(5, Number(ns.defaultQuestionTimerSeconds ?? 30) || 30),
               ns.shuffleQuestions ? 1 : 0,
+              ns.maxAttempts !== undefined
+                ? Math.max(0, Math.min(99, Number(ns.maxAttempts) || 0))
+                : 1,
               now,
               now,
             ]

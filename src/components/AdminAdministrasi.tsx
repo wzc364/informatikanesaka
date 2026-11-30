@@ -2404,6 +2404,66 @@ export default function AdminAdministrasi({
     }
   };
 
+  const handleClearSingleSumatifScore = async (sum: NilaiSumatifItem, student: ScopedStudent) => {
+    setSumatifMatrixDraft((prev) => ({
+      ...prev,
+      [sum.id]: {
+        ...(prev[sum.id] || {}),
+        [student.id]: '',
+      },
+    }));
+
+    const isSavedDoc = sumatifList.some((item) => item.id === sum.id);
+    const hadSavedScore =
+      sum.scores?.[student.id] !== undefined ||
+      (student.nis ? sum.scores?.[student.nis] !== undefined : false);
+
+    if (!isSavedDoc && !hadSavedScore) {
+      return;
+    }
+    if (useMysql && !requireMysqlWriteToken()) return;
+
+    const nowIso = new Date().toISOString();
+    const nextScores: Record<string, number> = { ...(sum.scores || {}) };
+    delete nextScores[student.id];
+    if (student.nis && student.nis !== student.id) {
+      delete nextScores[student.nis];
+    }
+    const nextNotes: Record<string, string> = {
+      ...(sum.notes || {}),
+      [`__cleared_${student.id}`]: nowIso,
+    };
+
+    const payload = {
+      id: sum.id,
+      tahunPelajaran: sum.tahunPelajaran || activeTahunPelajaran,
+      semester: sum.semester || activeSemester,
+      kelas: sum.kelas,
+      judul: sum.judul,
+      jenis: sum.jenis,
+      tanggal: sum.tanggal || getTodayIsoDate(),
+      tpId: sum.tpId || '',
+      tpKode: sum.tpKode || '',
+      bobot: Number(sum.bobot) || 1,
+      scores: nextScores,
+      notes: nextNotes,
+      createdAt: sum.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    try {
+      if (useMysql) {
+        await administrasiUpsert(soalAdminToken!, 'sumatif', payload, sum.id);
+        await onRefreshAdministrasi?.();
+      } else {
+        await setDoc(doc(db, 'nilai_sumatif', sum.id), payload);
+      }
+      showNotice('success', `Nilai ${student.nama} (${sum.judul}) dikosongkan.`);
+    } catch (err) {
+      handleAdministrasiWriteError(err, 'Gagal mengosongkan nilai siswa.', 'update', `nilai_sumatif/${sum.id}`);
+    }
+  };
+
   const handleSaveSumatifBatch = async (
     targetItems: NilaiSumatifItem[],
     successLabel: string
@@ -2419,13 +2479,20 @@ export default function AdminAdministrasi({
       targetItems.forEach((sum) => {
         const colDraft = sumatifMatrixDraft[sum.id] || {};
         const cleanScores: Record<string, number> = {};
+        const nextNotes: Record<string, string> = { ...(sum.notes || {}) };
         nilaiClassStudents.forEach((s) => {
           const raw = (colDraft[s.id] || '').trim();
+          const prevHadScore =
+            sum.scores?.[s.id] !== undefined ||
+            (s.nis ? sum.scores?.[s.nis] !== undefined : false);
           if (raw !== '') {
             const num = Math.max(0, Math.min(100, Number(raw)));
             if (!Number.isNaN(num)) {
               cleanScores[s.id] = Math.round(num);
+              delete nextNotes[`__cleared_${s.id}`];
             }
+          } else if (prevHadScore) {
+            nextNotes[`__cleared_${s.id}`] = nowIso;
           }
         });
 
@@ -2446,7 +2513,7 @@ export default function AdminAdministrasi({
           tpKode: sum.tpKode || '',
           bobot: Number(sum.bobot) || 1,
           scores: cleanScores,
-          notes: sum.notes || {},
+          notes: nextNotes,
           createdAt: sum.createdAt || nowIso,
           updatedAt: nowIso,
         });
@@ -2472,7 +2539,7 @@ export default function AdminAdministrasi({
       } else {
         await Promise.all(
           payloads.map((item) =>
-            setDoc(doc(db, 'nilai_sumatif', item.id), item, { merge: true })
+            setDoc(doc(db, 'nilai_sumatif', item.id), item)
           )
         );
       }
@@ -2639,6 +2706,75 @@ export default function AdminAdministrasi({
     setAsesmenHarianDraft(next);
   }, [classAsesmenHarianAgendas, asesmenHarianList, nilaiClassStudents]);
 
+  const handleClearSingleAsesmenHarianScore = async (
+    ag: AgendaHarianItem,
+    student: ScopedStudent
+  ) => {
+    setAsesmenHarianDraft((prev) => ({
+      ...prev,
+      [ag.id]: {
+        ...(prev[ag.id] || {}),
+        [student.id]: '',
+      },
+    }));
+
+    const saved =
+      asesmenHarianList.find((a) => a.agendaId === ag.id || a.id === ag.id) || null;
+    const hadSavedScore =
+      saved?.scores?.[student.id] !== undefined ||
+      (student.nis ? saved?.scores?.[student.nis] !== undefined : false);
+
+    if (!saved && !hadSavedScore) {
+      return;
+    }
+    if (useMysql && !requireMysqlWriteToken()) return;
+
+    const nowIso = new Date().toISOString();
+    const docId = saved!.id;
+    const nextScores: Record<string, number> = { ...(saved!.scores || {}) };
+    delete nextScores[student.id];
+    if (student.nis && student.nis !== student.id) {
+      delete nextScores[student.nis];
+    }
+    const nextNotes: Record<string, string> = {
+      ...(saved!.notes || {}),
+      [`__cleared_${student.id}`]: nowIso,
+    };
+
+    const payload = {
+      id: docId,
+      agendaId: ag.id,
+      tahunPelajaran: activeTahunPelajaran,
+      semester: activeSemester,
+      kelas: nilaiClass,
+      tanggal: ag.tanggal,
+      materi: ag.materi,
+      tpId: ag.tpId || '',
+      tpKode: ag.tpKode || '',
+      scores: nextScores,
+      notes: nextNotes,
+      createdAt: saved!.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    try {
+      if (useMysql) {
+        await administrasiUpsert(soalAdminToken!, 'asesmen_harian', payload, docId);
+        await onRefreshAdministrasi?.();
+      } else {
+        await setDoc(doc(db, 'nilai_asesmen_harian', docId), payload);
+      }
+      showNotice('success', `Nilai Asesmen Harian ${student.nama} dikosongkan.`);
+    } catch (err) {
+      handleAdministrasiWriteError(
+        err,
+        'Gagal mengosongkan nilai Asesmen Harian.',
+        'update',
+        `nilai_asesmen_harian/${docId}`
+      );
+    }
+  };
+
   const handleSaveAllAsesmenHarian = async () => {
     if (!nilaiClass || classAsesmenHarianAgendas.length === 0) return;
     if (useMysql && !requireMysqlWriteToken()) return;
@@ -2651,17 +2787,24 @@ export default function AdminAdministrasi({
         const docId = saved?.id || ag.id;
         const colDraft = asesmenHarianDraft[ag.id] || {};
         const cleanScores: Record<string, number> = {};
+        const nextNotes: Record<string, string> = { ...(saved?.notes || {}) };
         nilaiClassStudents.forEach((s) => {
           const attStatus = getStudentAttendanceStatusForAgenda(ag, s.id);
           if (attStatus === 'S' || attStatus === 'I' || attStatus === 'A') {
             return;
           }
           const raw = (colDraft[s.id] || '').trim();
+          const prevHadScore =
+            saved?.scores?.[s.id] !== undefined ||
+            (s.nis ? saved?.scores?.[s.nis] !== undefined : false);
           if (raw !== '') {
             const num = Math.max(0, Math.min(100, Number(raw)));
             if (!Number.isNaN(num)) {
               cleanScores[s.id] = Math.round(num);
+              delete nextNotes[`__cleared_${s.id}`];
             }
+          } else if (prevHadScore) {
+            nextNotes[`__cleared_${s.id}`] = nowIso;
           }
         });
         return {
@@ -2675,7 +2818,7 @@ export default function AdminAdministrasi({
           tpId: ag.tpId || '',
           tpKode: ag.tpKode || '',
           scores: cleanScores,
-          notes: saved?.notes || {},
+          notes: nextNotes,
           createdAt: saved?.createdAt || nowIso,
           updatedAt: nowIso,
         };
@@ -2695,7 +2838,7 @@ export default function AdminAdministrasi({
       } else {
         await Promise.all(
           payloads.map((item) =>
-            setDoc(doc(db, 'nilai_asesmen_harian', item.id), item, { merge: true })
+            setDoc(doc(db, 'nilai_asesmen_harian', item.id), item)
           )
         );
       }
@@ -2860,6 +3003,7 @@ export default function AdminAdministrasi({
           asesmenHarianList.find((a) => a.agendaId === ag.id || a.id === ag.id) || null;
         const docId = saved?.id || ag.id;
         const cleanScores: Record<string, number> = {};
+        const nextNotes: Record<string, string> = { ...(saved?.notes || {}) };
         nilaiClassStudents.forEach((s) => {
           const attStatus = getStudentAttendanceStatusForAgenda(ag, s.id);
           if (attStatus === 'S' || attStatus === 'I' || attStatus === 'A') return;
@@ -2868,6 +3012,7 @@ export default function AdminAdministrasi({
             const num = Math.max(0, Math.min(100, Number(raw)));
             if (!Number.isNaN(num)) {
               cleanScores[s.id] = Math.round(num);
+              delete nextNotes[`__cleared_${s.id}`];
             }
           }
         });
@@ -2883,7 +3028,7 @@ export default function AdminAdministrasi({
           tpId: ag.tpId || '',
           tpKode: ag.tpKode || '',
           scores: cleanScores,
-          notes: saved?.notes || {},
+          notes: nextNotes,
           createdAt: saved?.createdAt || nowIso,
           updatedAt: nowIso,
         };
@@ -2897,7 +3042,7 @@ export default function AdminAdministrasi({
           await administrasiUpsert(token, 'asesmen_harian', ahPayload, docId);
           await onRefreshAdministrasi?.();
         } else {
-          await setDoc(doc(db, 'nilai_asesmen_harian', docId), ahPayload, { merge: true });
+          await setDoc(doc(db, 'nilai_asesmen_harian', docId), ahPayload);
         }
 
         showNotice(
@@ -6159,29 +6304,45 @@ export default function AdminAdministrasi({
                                 </td>
                                 {classSumatifList.map((sum) => {
                                   const rawVal = sumatifMatrixDraft[sum.id]?.[s.id] ?? '';
+                                  const hasSavedCell =
+                                    sum.scores?.[s.id] !== undefined ||
+                                    (s.nis ? sum.scores?.[s.nis] !== undefined : false);
+                                  const showClearBtn = rawVal.trim() !== '' || hasSavedCell;
                                   return (
                                     <td
                                       key={sum.id}
                                       className="p-2.5 text-center border-l border-slate-100 dark:border-slate-800"
                                     >
-                                      <input
-                                        type="number"
-                                        min={0}
-                                        max={100}
-                                        value={rawVal}
-                                        onChange={(e) => {
-                                          const val = e.target.value;
-                                          setSumatifMatrixDraft((prev) => ({
-                                            ...prev,
-                                            [sum.id]: {
-                                              ...(prev[sum.id] || {}),
-                                              [s.id]: val,
-                                            },
-                                          }));
-                                        }}
-                                        placeholder="0-100"
-                                        className="w-20 text-center px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-extrabold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-brand/40"
-                                      />
+                                      <div className="inline-flex items-center gap-1">
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          max={100}
+                                          value={rawVal}
+                                          onChange={(e) => {
+                                            const val = e.target.value;
+                                            setSumatifMatrixDraft((prev) => ({
+                                              ...prev,
+                                              [sum.id]: {
+                                                ...(prev[sum.id] || {}),
+                                                [s.id]: val,
+                                              },
+                                            }));
+                                          }}
+                                          placeholder="0-100"
+                                          className="w-20 text-center px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-extrabold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-brand/40"
+                                        />
+                                        {showClearBtn && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleClearSingleSumatifScore(sum, s)}
+                                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
+                                            title={`Kosongkan / hapus nilai ${s.nama}`}
+                                          >
+                                            <Trash2 size={13} />
+                                          </button>
+                                        )}
+                                      </div>
                                     </td>
                                   );
                                 })}
@@ -6427,6 +6588,14 @@ export default function AdminAdministrasi({
                                   const isAbsent =
                                     attStatus === 'S' || attStatus === 'I' || attStatus === 'A';
                                   const rawVal = asesmenHarianDraft[ag.id]?.[s.id] ?? '';
+                                  const savedAhDoc =
+                                    asesmenHarianList.find(
+                                      (a) => a.agendaId === ag.id || a.id === ag.id
+                                    ) || null;
+                                  const hasSavedCell =
+                                    savedAhDoc?.scores?.[s.id] !== undefined ||
+                                    (s.nis ? savedAhDoc?.scores?.[s.nis] !== undefined : false);
+                                  const showClearBtn = rawVal.trim() !== '' || hasSavedCell;
 
                                   return (
                                     <td
@@ -6454,24 +6623,36 @@ export default function AdminAdministrasi({
                                           Tidak Hadir ({attStatus})
                                         </div>
                                       ) : (
-                                        <input
-                                          type="number"
-                                          min={0}
-                                          max={100}
-                                          value={rawVal}
-                                          onChange={(e) => {
-                                            const val = e.target.value;
-                                            setAsesmenHarianDraft((prev) => ({
-                                              ...prev,
-                                              [ag.id]: {
-                                                ...(prev[ag.id] || {}),
-                                                [s.id]: val,
-                                              },
-                                            }));
-                                          }}
-                                          placeholder="0-100"
-                                          className="w-20 text-center px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-extrabold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500/40"
-                                        />
+                                        <div className="inline-flex items-center gap-1">
+                                          <input
+                                            type="number"
+                                            min={0}
+                                            max={100}
+                                            value={rawVal}
+                                            onChange={(e) => {
+                                              const val = e.target.value;
+                                              setAsesmenHarianDraft((prev) => ({
+                                                ...prev,
+                                                [ag.id]: {
+                                                  ...(prev[ag.id] || {}),
+                                                  [s.id]: val,
+                                                },
+                                              }));
+                                            }}
+                                            placeholder="0-100"
+                                            className="w-20 text-center px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-extrabold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                                          />
+                                          {showClearBtn && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleClearSingleAsesmenHarianScore(ag, s)}
+                                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
+                                              title={`Kosongkan / hapus nilai ${s.nama}`}
+                                            >
+                                              <Trash2 size={13} />
+                                            </button>
+                                          )}
+                                        </div>
                                       )}
                                     </td>
                                   );
@@ -6650,29 +6831,45 @@ export default function AdminAdministrasi({
                                 </td>
                                 {classSumatifAkhirList.map((sum) => {
                                   const rawVal = sumatifMatrixDraft[sum.id]?.[s.id] ?? '';
+                                  const hasSavedCell =
+                                    sum.scores?.[s.id] !== undefined ||
+                                    (s.nis ? sum.scores?.[s.nis] !== undefined : false);
+                                  const showClearBtn = rawVal.trim() !== '' || hasSavedCell;
                                   return (
                                     <td
                                       key={sum.id}
                                       className="p-2.5 text-center border-l border-slate-100 dark:border-slate-800"
                                     >
-                                      <input
-                                        type="number"
-                                        min={0}
-                                        max={100}
-                                        value={rawVal}
-                                        onChange={(e) => {
-                                          const val = e.target.value;
-                                          setSumatifMatrixDraft((prev) => ({
-                                            ...prev,
-                                            [sum.id]: {
-                                              ...(prev[sum.id] || {}),
-                                              [s.id]: val,
-                                            },
-                                          }));
-                                        }}
-                                        placeholder="0-100"
-                                        className="w-24 text-center px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-extrabold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-                                      />
+                                      <div className="inline-flex items-center gap-1">
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          max={100}
+                                          value={rawVal}
+                                          onChange={(e) => {
+                                            const val = e.target.value;
+                                            setSumatifMatrixDraft((prev) => ({
+                                              ...prev,
+                                              [sum.id]: {
+                                                ...(prev[sum.id] || {}),
+                                                [s.id]: val,
+                                              },
+                                            }));
+                                          }}
+                                          placeholder="0-100"
+                                          className="w-24 text-center px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-extrabold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                                        />
+                                        {showClearBtn && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleClearSingleSumatifScore(sum, s)}
+                                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
+                                            title={`Kosongkan / hapus nilai ${s.nama}`}
+                                          >
+                                            <Trash2 size={13} />
+                                          </button>
+                                        )}
+                                      </div>
                                     </td>
                                   );
                                 })}

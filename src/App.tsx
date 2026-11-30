@@ -1116,10 +1116,23 @@ export default function App() {
   }, [groupedClasses]);
 
   const enrichedSoalSets = useMemo(() => {
-    return soalSets.map(s => ({
-      ...s,
-      soalType: soalSetTpLinks[s.id]?.soalType || s.soalType || 'biasa',
-    }));
+    return soalSets.map(s => {
+      const link = soalSetTpLinks[s.id];
+      const resolvedType = link?.soalType || s.soalType || 'biasa';
+      const rawMax = link?.maxAttempts ?? s.maxAttempts ?? 1;
+      const parsedMax = Number(rawMax);
+      const resolvedMaxAttempts =
+        resolvedType === 'sumatif'
+          ? 1
+          : Number.isFinite(parsedMax)
+          ? Math.max(0, Math.min(99, Math.floor(parsedMax)))
+          : 1;
+      return {
+        ...s,
+        soalType: resolvedType,
+        maxAttempts: resolvedMaxAttempts,
+      };
+    });
   }, [soalSets, soalSetTpLinks]);
 
   const isAutoSyncingScoresRef = useRef(false);
@@ -1138,7 +1151,7 @@ export default function App() {
       const nis = String(s.nis || '').trim();
       if (nis) studentByNis.set(nis, s);
       const nm = String(s.nama || '').trim().toLowerCase();
-      const kl = String(s.kelas || '').trim().toLowerCase();
+      const kl = String((s as any).student_management?.kelas || s.kelas || '').trim().toLowerCase();
       if (nm) {
         if (kl) studentByName.set(`${nm}|${kl}`, s);
         if (!studentByName.has(nm)) studentByName.set(nm, s);
@@ -1179,7 +1192,10 @@ export default function App() {
       if (target.requiresChoice || !target.resolvedKind) continue;
 
       const setCourseId = `soal_${set.id}`;
-      const byKelas = new Map<string, Map<string, { score: number; nis: string; name: string }>>();
+      const byKelas = new Map<
+        string,
+        Map<string, { score: number; nis: string; name: string; latestCompletedAt: string }>
+      >();
       scopedAssessments.forEach((a) => {
         if (a.courseId !== setCourseId) return;
         const rawName = String(a.studentName || '').trim().toLowerCase();
@@ -1191,17 +1207,28 @@ export default function App() {
           (rawName && studentByName.get(rawName)) ||
           null;
         const canonicalSid = String(stu?.id || a.studentId || '').trim();
-        const canonicalKelas = String(stu?.kelas || a.studentKelas || '').trim();
+        const canonicalKelas = String(stu?.student_management?.kelas || stu?.kelas || a.studentKelas || '').trim();
         if (!canonicalSid || !canonicalKelas) return;
         const scoreNum = Math.round(Math.max(0, Math.min(100, Number(a.score) || 0)));
+        const compAt = String(a.completedAt || '').trim();
         if (!byKelas.has(canonicalKelas)) byKelas.set(canonicalKelas, new Map());
         const clsMap = byKelas.get(canonicalKelas)!;
         const prev = clsMap.get(canonicalSid);
+        const nextCompletedAt =
+          compAt && (!prev?.latestCompletedAt || compAt > prev.latestCompletedAt)
+            ? compAt
+            : prev?.latestCompletedAt || '';
         if (!prev || scoreNum > prev.score) {
           clsMap.set(canonicalSid, {
             score: scoreNum,
             nis: String(stu?.nis || a.studentNis || '').trim(),
             name: String(stu?.nama || a.studentName || '').trim(),
+            latestCompletedAt: nextCompletedAt,
+          });
+        } else if (nextCompletedAt !== prev.latestCompletedAt) {
+          clsMap.set(canonicalSid, {
+            ...prev,
+            latestCompletedAt: nextCompletedAt,
           });
         }
       });
@@ -1224,8 +1251,23 @@ export default function App() {
         });
 
         const existingScores = existingRow?.scores || {};
-        const pendingEntries: Array<{ studentId: string; studentNis?: string; studentName?: string; score: number }> = [];
+        const existingNotes = existingRow?.notes || {};
+        const pendingEntries: Array<{
+          studentId: string;
+          studentNis?: string;
+          studentName?: string;
+          score: number;
+          completedAt?: string;
+        }> = [];
         clsMap.forEach((val, sid) => {
+          const clearedAt = String(
+            existingNotes[`__cleared_${sid}`] ||
+              (val.nis ? existingNotes[`__cleared_${val.nis}`] : '') ||
+              ''
+          ).trim();
+          if (clearedAt && (!val.latestCompletedAt || val.latestCompletedAt <= clearedAt)) {
+            return;
+          }
           const cur = existingScores[sid] ?? (val.nis ? existingScores[val.nis] : undefined);
           const hasCur = cur !== undefined && cur !== null && !Number.isNaN(Number(cur));
           if (!hasCur || val.score > Number(cur)) {
@@ -1234,6 +1276,7 @@ export default function App() {
               studentNis: val.nis,
               studentName: val.name,
               score: val.score,
+              ...(val.latestCompletedAt ? { completedAt: val.latestCompletedAt } : {}),
             });
           }
         });
@@ -1242,7 +1285,7 @@ export default function App() {
 
         const sigKey = `${administrasiDbStatus.connected ? 'mysql' : 'fs'}|${activeTahunPelajaran}|${activeSemester}|${set.id}|${tp.id}|${target.resolvedKind}|${kelas}`;
         const sigVal = pendingEntries
-          .map((e) => `${e.studentId}:${e.score}`)
+          .map((e) => `${e.studentId}:${e.score}:${e.completedAt || ''}`)
           .sort()
           .join(',');
         if (autoSyncedSumatifSigRef.current.get(sigKey) === sigVal) continue;
@@ -1284,7 +1327,9 @@ export default function App() {
       if (!targetKelas) continue;
 
       const classStudents = scopedStudents.filter(
-        (s) => String(s.kelas || '').trim().toLowerCase() === targetKelas.toLowerCase()
+        (s) =>
+          String((s as any).student_management?.kelas || s.kelas || '').trim().toLowerCase() ===
+          targetKelas.toLowerCase()
       );
       if (classStudents.length === 0) continue;
 
@@ -1326,19 +1371,33 @@ export default function App() {
       };
 
       const courseKey = `soal_${link.setId}`;
-      const bestByStudent = new Map<string, { score: number; nis: string; name: string }>();
+      const bestByStudent = new Map<
+        string,
+        { score: number; nis: string; name: string; latestCompletedAt: string }
+      >();
       scopedAssessments.forEach((a) => {
         if (a.courseId !== courseKey) return;
         const sid = resolveClassStudentId(a);
         if (!sid || isStudentAbsent(sid)) return;
         const scoreNum = Math.round(Math.max(0, Math.min(100, Number(a.score) || 0)));
+        const compAt = String(a.completedAt || '').trim();
         const stu = classStudents.find((s) => s.id === sid);
         const prev = bestByStudent.get(sid);
+        const nextCompletedAt =
+          compAt && (!prev?.latestCompletedAt || compAt > prev.latestCompletedAt)
+            ? compAt
+            : prev?.latestCompletedAt || '';
         if (!prev || scoreNum > prev.score) {
           bestByStudent.set(sid, {
             score: scoreNum,
             nis: String(stu?.nis || '').trim(),
             name: String(stu?.nama || a.studentName || '').trim(),
+            latestCompletedAt: nextCompletedAt,
+          });
+        } else if (nextCompletedAt !== prev.latestCompletedAt) {
+          bestByStudent.set(sid, {
+            ...prev,
+            latestCompletedAt: nextCompletedAt,
           });
         }
       });
@@ -1347,8 +1406,23 @@ export default function App() {
         (item) => item.agendaId === ag.id || item.id === ag.id
       );
       const existingScores = existingAhRow?.scores || {};
-      const pendingEntries: Array<{ studentId: string; studentNis?: string; studentName?: string; score: number }> = [];
+      const existingNotes = existingAhRow?.notes || {};
+      const pendingEntries: Array<{
+        studentId: string;
+        studentNis?: string;
+        studentName?: string;
+        score: number;
+        completedAt?: string;
+      }> = [];
       bestByStudent.forEach((val, sid) => {
+        const clearedAt = String(
+          existingNotes[`__cleared_${sid}`] ||
+            (val.nis ? existingNotes[`__cleared_${val.nis}`] : '') ||
+            ''
+        ).trim();
+        if (clearedAt && (!val.latestCompletedAt || val.latestCompletedAt <= clearedAt)) {
+          return;
+        }
         const cur = existingScores[sid] ?? (val.nis ? existingScores[val.nis] : undefined);
         const hasCur = cur !== undefined && cur !== null && !Number.isNaN(Number(cur));
         if (!hasCur || val.score > Number(cur)) {
@@ -1357,6 +1431,7 @@ export default function App() {
             studentNis: val.nis,
             studentName: val.name,
             score: val.score,
+            ...(val.latestCompletedAt ? { completedAt: val.latestCompletedAt } : {}),
           });
         }
       });
@@ -1365,7 +1440,7 @@ export default function App() {
 
       const sigKey = `${administrasiDbStatus.connected ? 'mysql' : 'fs'}|${activeTahunPelajaran}|${activeSemester}|${ag.id}|${link.setId}`;
       const sigVal = pendingEntries
-        .map((e) => `${e.studentId}:${e.score}`)
+        .map((e) => `${e.studentId}:${e.score}:${e.completedAt || ''}`)
         .sort()
         .join(',');
       if (autoSyncedAhSigRef.current.get(sigKey) === sigVal) continue;
@@ -1548,6 +1623,19 @@ export default function App() {
       return aYear === activeTahunPelajaran && aSem === activeSemester;
     });
   }, [studentAssessments, activeTahunPelajaran, activeSemester]);
+
+  const getStudentSoalAttemptCount = useCallback(
+    (studentId: string | undefined, setId: string) => {
+      if (!studentId) return 0;
+      const courseKey = `soal_${setId}`;
+      const matching = scopedStudentAssessments.filter(
+        (a) => a.studentId === studentId && a.courseId === courseKey
+      );
+      if (matching.length === 0) return 0;
+      return matching.reduce((sum, a) => sum + Math.max(1, Number(a.attemptCount || 1)), 0);
+    },
+    [scopedStudentAssessments]
+  );
   const unreadNotifications = useMemo(() => notifications.filter(n => n.isRead !== true), [notifications]);
   const currentBgPreset = useMemo(() => getBackgroundPreset(settingsConfig?.backgroundPreset), [settingsConfig?.backgroundPreset]);
   const [currentScore, setCurrentScore] = useState(100);
@@ -4636,10 +4724,16 @@ export default function App() {
                       {displayedSoalSets.map((set, index) => {
                         const courseKey = `soal_${set.id}`;
                         const studentAssessment = scopedStudentAssessments.find(a => a.studentId === currentStudent?.id && a.courseId === courseKey);
-                        const hasCompleted = !!studentAssessment;
+                        const studentAttempts = getStudentSoalAttemptCount(currentStudent?.id, set.id);
+                        const hasCompleted = studentAttempts > 0 || !!studentAssessment;
                         const activeQs = soalQuestions.filter(q => q.setId === set.id);
                         const coverArt = getSoalCoverArt(set.title, index);
                         const isSumatif = set.soalType === 'sumatif';
+                        const effectiveMaxAttempts = isSumatif
+                          ? 1
+                          : Math.max(0, Math.min(99, Number(set.maxAttempts ?? 1) || 0));
+                        const isAttemptLimitReached =
+                          effectiveMaxAttempts > 0 && studentAttempts >= effectiveMaxAttempts;
                         const isAsesmenHarianLinked = activatedSetIdsForStudentClass.has(set.id);
                         const targetDisplayLabel = isAsesmenHarianLinked && !doesSoalSetMatchStudentClass(set.kelas, studentKelas)
                           ? `Kelas ${studentKelas}`
@@ -4737,20 +4831,33 @@ export default function App() {
 
                             {/* Card Body */}
                             <div className="p-3 sm:p-4 flex-1 flex flex-col">
-                              {(isSumatif || isAsesmenHarianLinked) && (
-                                <div className="mb-1.5 flex flex-wrap items-center gap-1">
-                                  {isSumatif && (
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[9px] sm:text-[10px] font-black uppercase tracking-wider">
-                                      SUMATIF
-                                    </span>
+                              <div className="mb-1.5 flex flex-wrap items-center gap-1">
+                                {isSumatif && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[9px] sm:text-[10px] font-black uppercase tracking-wider">
+                                    SUMATIF
+                                  </span>
+                                )}
+                                {isAsesmenHarianLinked && (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[9px] sm:text-[10px] font-bold truncate max-w-full">
+                                    Asesmen{!isSumatif ? ` · ${targetDisplayLabel}` : ''}
+                                  </span>
+                                )}
+                                <span
+                                  className={cn(
+                                    "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-bold tabular-nums",
+                                    isAttemptLimitReached
+                                      ? "bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300"
+                                      : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
                                   )}
-                                  {isAsesmenHarianLinked && (
-                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[9px] sm:text-[10px] font-bold truncate max-w-full">
-                                      Asesmen{!isSumatif ? ` · ${studentKelas}` : ''}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
+                                >
+                                  {isAttemptLimitReached && <Lock size={9} />}
+                                  {isAttemptLimitReached
+                                    ? 'Batas Tercapai'
+                                    : effectiveMaxAttempts === 0
+                                    ? `${studentAttempts}/∞`
+                                    : `${studentAttempts}/${effectiveMaxAttempts}x`}
+                                </span>
+                              </div>
                               <h3 className="font-extrabold text-xs sm:text-sm md:text-[15px] text-slate-900 dark:text-slate-100 leading-snug mb-1.5 group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors break-words">
                                 {set.title}
                               </h3>
@@ -4785,8 +4892,21 @@ export default function App() {
                                     ) : (
                                       <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Tersimpan</span>
                                     )}
-                                    <span className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 group-hover:bg-emerald-50 dark:group-hover:bg-emerald-950/60 group-hover:text-emerald-700 dark:group-hover:text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ml-auto">
-                                      Detail <ArrowRight size={12} className="group-hover:translate-x-0.5 transition-transform" />
+                                    <span className={cn(
+                                      "px-2.5 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ml-auto",
+                                      isAttemptLimitReached
+                                        ? "bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300"
+                                        : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 group-hover:bg-emerald-50 dark:group-hover:bg-emerald-950/60 group-hover:text-emerald-700 dark:group-hover:text-emerald-300"
+                                    )}>
+                                      {isAttemptLimitReached ? (
+                                        <>
+                                          <Lock size={11} /> Terkunci
+                                        </>
+                                      ) : (
+                                        <>
+                                          Kerjakan Ulang <ArrowRight size={12} className="group-hover:translate-x-0.5 transition-transform" />
+                                        </>
+                                      )}
                                     </span>
                                   </>
                                 ) : (
@@ -5245,11 +5365,17 @@ export default function App() {
 
     const activeQs = soalQuestions.filter(q => q.setId === selectedSoalSet.id);
     const courseKey = `soal_${selectedSoalSet.id}`;
-    const hasCompleted = scopedStudentAssessments.some(a => a.studentId === currentStudent?.id && a.courseId === courseKey);
+    const studentAttempts = getStudentSoalAttemptCount(currentStudent?.id, selectedSoalSet.id);
     const studentAssessment = scopedStudentAssessments.find(a => a.studentId === currentStudent?.id && a.courseId === courseKey);
+    const hasCompleted = studentAttempts > 0 || !!studentAssessment;
     const isFullScreen = selectedSoalSet.isFullScreen || false;
     const isScoreVisible = selectedSoalSet.isScoreVisible ?? true;
     const isSumatif = selectedSoalSet.soalType === 'sumatif';
+    const effectiveMaxAttempts = isSumatif
+      ? 1
+      : Math.max(0, Math.min(99, Number(selectedSoalSet.maxAttempts ?? 1) || 0));
+    const isAttemptLimitReached =
+      !isAdmin && effectiveMaxAttempts > 0 && studentAttempts >= effectiveMaxAttempts;
 
     return (
       <div className={cn("min-h-screen text-slate-900 dark:text-slate-100 flex flex-col p-4 md:p-8 items-center justify-center overflow-y-auto custom-scrollbar font-sans transition-colors duration-300", currentBgPreset.className)}>
@@ -5327,17 +5453,66 @@ export default function App() {
                   {isFullScreen ? "Fullscreen (Terpantau)" : "Mode Normal"}
                 </span>
               </div>
+
+              <div className="sm:col-span-2 bg-slate-50 dark:bg-slate-800/80 p-4 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Batas Pengerjaan</span>
+                <span className={cn(
+                  "font-bold text-sm inline-flex items-center gap-1.5",
+                  isAttemptLimitReached ? "text-rose-600 dark:text-rose-400" : "text-slate-900 dark:text-slate-100"
+                )}>
+                  <Trophy size={14} className={isAttemptLimitReached ? "text-rose-500" : "text-amber-500"} />
+                  {isSumatif
+                    ? `${studentAttempts} / 1 Kali (Sumatif)`
+                    : effectiveMaxAttempts === 0
+                    ? `${studentAttempts} / Tidak Terbatas`
+                    : `${studentAttempts} / ${effectiveMaxAttempts} Kali`}
+                </span>
+              </div>
             </div>
 
-            {hasCompleted ? (
+            {isAttemptLimitReached ? (
+              <div className="bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 p-4 rounded-xl flex items-start gap-3">
+                <AlertTriangle size={20} className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                <div>
+                  <h4 className="font-extrabold text-rose-900 dark:text-rose-200 text-sm mb-0.5">
+                    {isSumatif ? 'Soal Sumatif Sudah Dikerjakan' : 'Batas Pengerjaan Telah Tercapai'}
+                  </h4>
+                  <p className="text-xs md:text-sm text-rose-800 dark:text-rose-300 leading-relaxed">
+                    {isSumatif ? (
+                      <>
+                        Soal Sumatif hanya dapat dikerjakan <strong>1 kali</strong>
+                        {isScoreVisible ? (
+                          <> (Skor Anda: <span className="font-extrabold font-mono tabular-nums">{studentAssessment?.score ?? 0}</span>)</>
+                        ) : (
+                          ' dan jawaban Anda sudah tersimpan'
+                        )}
+                        . Untuk mengerjakan ulang, guru harus menghapus hasil sumatif Anda terlebih dahulu di menu Hasil Asesmen.
+                      </>
+                    ) : (
+                      <>
+                        Anda telah mengerjakan paket soal ini sebanyak{' '}
+                        <span className="font-extrabold font-mono tabular-nums">
+                          {studentAttempts}/{effectiveMaxAttempts}
+                        </span>{' '}
+                        kali
+                        {isScoreVisible ? (
+                          <> (Skor terakhir: <span className="font-extrabold font-mono tabular-nums">{studentAssessment?.score ?? 0}</span>)</>
+                        ) : null}
+                        . Batas maksimal percobaan telah tercapai.
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+            ) : hasCompleted ? (
               <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 p-4 rounded-xl flex items-start gap-3">
                 <CheckCircle size={20} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                 <div>
                   <h4 className="font-extrabold text-emerald-900 dark:text-emerald-200 text-sm mb-0.5">Paket Soal Ini Sudah Dikerjakan</h4>
                   <p className="text-xs md:text-sm text-emerald-800 dark:text-emerald-300">
                     {isScoreVisible
-                      ? <>Skor terakhir Anda: <span className="font-extrabold font-mono tabular-nums">{studentAssessment?.score ?? 0}</span>. Anda dapat mengerjakan ulang jika diizinkan guru.</>
-                      : 'Jawaban Anda telah tersimpan di sistem guru.'}
+                      ? <>Skor terakhir Anda: <span className="font-extrabold font-mono tabular-nums">{studentAssessment?.score ?? 0}</span> (Percobaan {studentAttempts}/{effectiveMaxAttempts === 0 ? '∞' : effectiveMaxAttempts}). Anda masih dapat mengerjakan ulang.</>
+                      : `Jawaban Anda telah tersimpan (Percobaan ${studentAttempts}/${effectiveMaxAttempts === 0 ? '∞' : effectiveMaxAttempts}). Anda masih dapat mengerjakan ulang.`}
                   </p>
                 </div>
               </div>
@@ -5347,7 +5522,13 @@ export default function App() {
                 <div>
                   <h4 className="font-extrabold text-slate-900 dark:text-slate-100 text-sm mb-0.5">Siap Mengerjakan?</h4>
                   <p className="text-xs md:text-sm text-slate-700 dark:text-slate-300">
-                    Pastikan koneksi internet stabil. {isFullScreen && 'Dilarang keluar dari layar penuh atau membuka tab lain selama ujian berlangsung.'}
+                    Pastikan koneksi internet stabil (Batas pengerjaan:{' '}
+                    {isSumatif
+                      ? '1 kali · Sumatif'
+                      : effectiveMaxAttempts === 0
+                      ? 'Tidak terbatas'
+                      : `${effectiveMaxAttempts} kali`}
+                    ). {isFullScreen && 'Dilarang keluar dari layar penuh atau membuka tab lain selama ujian berlangsung.'}
                   </p>
                 </div>
               </div>
@@ -5361,16 +5542,22 @@ export default function App() {
                 Kembali
               </button>
               <button
+                disabled={isAttemptLimitReached}
                 onClick={() => {
+                  if (isAttemptLimitReached) return;
                   if (selectedSoalSet.isFullScreen && !getFullscreenElement()) {
                     triggerFullscreenGesture();
                   }
                   setCurrentPage('soal');
                 }}
-                className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2 text-xs md:text-sm whitespace-nowrap cursor-pointer transition-colors"
+                className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold flex items-center justify-center gap-2 text-xs md:text-sm whitespace-nowrap cursor-pointer transition-colors"
               >
-                <CheckCircle size={17} />
-                {hasCompleted ? "Kerjakan Ulang Soal" : "Mulai Kerjakan Soal"}
+                {isAttemptLimitReached ? <Lock size={17} /> : <CheckCircle size={17} />}
+                {isAttemptLimitReached
+                  ? 'Batas Pengerjaan Tercapai'
+                  : hasCompleted
+                  ? 'Kerjakan Ulang Soal'
+                  : 'Mulai Kerjakan Soal'}
               </button>
             </div>
           </div>
@@ -5390,6 +5577,46 @@ export default function App() {
             <button
               onClick={() => setCurrentPage(isAdmin ? 'admin' : 'student_dashboard')}
               className="px-6 py-3 bg-brand text-white rounded-xl font-bold text-sm cursor-pointer"
+            >
+              Kembali ke Dashboard
+            </button>
+          </div>
+          {forceFullscreenOverlay}
+        </div>
+      );
+    }
+
+    const isSumatifRunner = selectedSoalSet.soalType === 'sumatif';
+    const runnerMaxAttempts = isSumatifRunner
+      ? 1
+      : Math.max(0, Math.min(99, Number(selectedSoalSet.maxAttempts ?? 1) || 0));
+    const runnerAttempts = getStudentSoalAttemptCount(currentStudent?.id, selectedSoalSet.id);
+    const isRunnerBlocked =
+      !isAdmin && !isPreviewingSoal && runnerMaxAttempts > 0 && runnerAttempts >= runnerMaxAttempts;
+
+    if (isRunnerBlocked) {
+      return (
+        <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-6 transition-colors">
+          <div className="bg-white dark:bg-slate-900 p-8 rounded-3xl border border-rose-200 dark:border-rose-800/70 text-center space-y-4 max-w-md w-full shadow-xl">
+            <div className="w-14 h-14 bg-rose-100 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 rounded-2xl flex items-center justify-center mx-auto">
+              <Lock size={26} />
+            </div>
+            <h3 className="font-black text-lg text-slate-900 dark:text-slate-100">
+              {isSumatifRunner ? 'Soal Sumatif Sudah Dikerjakan' : 'Batas Pengerjaan Tercapai'}
+            </h3>
+            <p className="text-xs md:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              {isSumatifRunner
+                ? 'Soal Sumatif hanya dapat dikerjakan 1 kali. Hubungi guru jika Anda perlu mengerjakan ulang (guru harus menghapus hasil sumatif Anda di menu Hasil Asesmen).'
+                : `Anda telah mencapai batas maksimal pengerjaan (${runnerAttempts}/${runnerMaxAttempts} kali) untuk paket soal ini.`}
+            </p>
+            <button
+              onClick={() => {
+                if (getFullscreenElement()) {
+                  (document.exitFullscreen?.() || (document as any).webkitExitFullscreen?.())?.catch?.(() => {});
+                }
+                setCurrentPage('student_dashboard');
+              }}
+              className="w-full px-6 py-3 bg-brand hover:bg-brand-hover text-white rounded-xl font-bold text-sm cursor-pointer transition-colors"
             >
               Kembali ke Dashboard
             </button>

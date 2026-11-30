@@ -38,6 +38,7 @@ export interface SoalSet {
   titleTimerSeconds: number;
   defaultQuestionTimerSeconds: number;
   shuffleQuestions?: boolean;
+  maxAttempts?: number;
   createdAt: string;
   updatedAt: string;
 }

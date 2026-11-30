@@ -19,6 +19,7 @@ import { db } from '../firebase';
 import {
   collection,
   doc,
+  getDoc,
   setDoc,
   deleteDoc,
   addDoc,
@@ -135,6 +136,7 @@ export default function StudentSoalRunner({
     syncedTpKode?: string;
     syncedKind?: SumatifTargetKind;
     syncedAsesmenMateriList?: string[];
+    syncWarning?: string;
   } | null>(null);
 
   const [startTime] = useState<number>(() => Date.now());
@@ -312,6 +314,13 @@ export default function StudentSoalRunner({
     };
   }, [isAdminPreview, currentStudent, soalSet.isFullScreen, soalSet.title, sessionCourseId, isCompleted]);
 
+  const handleExit = () => {
+    if (getFullscreenElement()) {
+      (document.exitFullscreen?.() || (document as any).webkitExitFullscreen?.())?.catch?.(() => {});
+    }
+    onExit();
+  };
+
   // 3. Submit handler
   const submitExam = async () => {
     if (hasSubmittedRef.current || isSubmitting) return;
@@ -328,14 +337,12 @@ export default function StudentSoalRunner({
     const score = Math.round((correctCount / total) * 100);
     const wrongCount = orderedQuestions.length - correctCount;
     const durationSeconds = Math.max(1, Math.floor((Date.now() - startTime) / 1000));
-
-    if (getFullscreenElement()) {
-      (document.exitFullscreen?.() || (document as any).webkitExitFullscreen?.())?.catch?.(() => {});
-    }
+    const completedAtIso = new Date().toISOString();
 
     let syncedTpKode: string | undefined;
     let syncedKind: SumatifTargetKind | undefined;
     const syncedAsesmenMateriList: string[] = [];
+    const syncWarnings: string[] = [];
     let anyScoreSynced = false;
 
     if (!isAdminPreview && currentStudent) {
@@ -346,7 +353,19 @@ export default function StudentSoalRunner({
           activeTahunPelajaran,
           activeSemester
         );
-        await setDoc(doc(db, 'assessments', assessmentId), {
+        const assessmentRef = doc(db, 'assessments', assessmentId);
+        let nextAttemptCount = 1;
+        try {
+          const existingSnap = await getDoc(assessmentRef);
+          if (existingSnap.exists()) {
+            const prevCount = Math.max(1, Number((existingSnap.data() as any)?.attemptCount || 1));
+            nextAttemptCount = prevCount + 1;
+          }
+        } catch {
+          // ignore read failure and fall back to 1
+        }
+
+        await setDoc(assessmentRef, {
           studentId: currentStudent.id,
           studentNis: currentStudent.nis || '',
           studentName: currentStudent.nama,
@@ -356,12 +375,13 @@ export default function StudentSoalRunner({
           tahunPelajaran: activeTahunPelajaran,
           semester: activeSemester,
           isSoal: true,
+          attemptCount: nextAttemptCount,
           score,
           wrongAnswers: wrongCount,
           durationSeconds,
           cheatingAttempts: cheatingAttemptsRef.current,
           cheatingDetails: cheatingDetailsRef.current,
-          completedAt: new Date().toISOString(),
+          completedAt: completedAtIso,
         });
 
         await deleteDoc(doc(db, 'active_sessions', `${currentStudent.id}_${sessionCourseId}`)).catch(() => {});
@@ -373,7 +393,7 @@ export default function StudentSoalRunner({
           courseId: sessionCourseId,
           courseTitle: soalSet.title,
           score,
-          timestamp: new Date().toISOString(),
+          timestamp: completedAtIso,
         });
       } catch (err) {
         onFirestoreError?.(err, 'write', 'assessments');
@@ -385,7 +405,12 @@ export default function StudentSoalRunner({
       const linkedTpKode = (soalSetTpLink?.tpKode || '').trim();
       const studentKelas = String(currentStudent.student_management?.kelas || currentStudent.kelas || '').trim();
 
-      if (isSumatifSet && (linkedTpId || linkedTpKode) && studentKelas) {
+      if (isSumatifSet) {
+        if (!(linkedTpId || linkedTpKode)) {
+          syncWarnings.push(
+            'Paket soal Sumatif ini belum ditautkan ke Tujuan Pembelajaran (TP). Nilai tersimpan di Hasil Asesmen.'
+          );
+        } else if (studentKelas) {
         const foundTp = tpList?.find(
           (t) =>
             (linkedTpId && t.id === linkedTpId) ||
@@ -401,6 +426,9 @@ export default function StudentSoalRunner({
           const target = resolveSumatifTargetForTp(foundTp, soalSetTpLink?.sumatifTargetKind);
           if (target.requiresChoice || !target.resolvedKind) {
             canSyncSumatif = false;
+            syncWarnings.push(
+              `TP ${foundTp.kodeTp} memiliki penilaian Sumatif & Praktikum, namun guru belum memilih target pengiriman di Kelola Soal.`
+            );
           } else {
             resolvedTargetKind = target.resolvedKind;
             resolvedTpKode = target.tpKode || resolvedTpKode;
@@ -423,6 +451,8 @@ export default function StudentSoalRunner({
                 studentNis: currentStudent.nis || '',
                 studentName: currentStudent.nama || '',
                 score,
+                completedAt: completedAtIso,
+                forceActiveSubmit: true,
               },
             ],
           };
@@ -435,14 +465,25 @@ export default function StudentSoalRunner({
               syncedKind = syncRes?.targetKind || resolvedTargetKind;
               anyScoreSynced = true;
               break;
-            } catch (syncErr) {
+            } catch (syncErr: any) {
               if (attempt === 0) {
                 await new Promise((r) => setTimeout(r, 700));
               } else {
+                const rawMsg = String(syncErr?.message || '');
+                if (rawMsg.toLowerCase().includes('action tidak dikenal')) {
+                  syncWarnings.push(
+                    'Jembatan PHP MySQL (soal_api.php) belum diperbarui untuk sinkronisasi otomatis. Nilai tetap aman tersimpan & akan disinkronkan oleh guru.'
+                  );
+                } else {
+                  syncWarnings.push(
+                    `Nilai sumatif tersimpan, namun kirim otomatis ke Administrasi tertunda (${rawMsg || 'gangguan koneksi'}).`
+                  );
+                }
                 console.warn('Auto-sync nilai sumatif TP gagal (akan disinkronkan otomatis di panel admin):', syncErr);
               }
             }
           }
+        }
         }
       }
 
@@ -475,6 +516,8 @@ export default function StudentSoalRunner({
               studentNis: currentStudent.nis || '',
               studentName: currentStudent.nama || '',
               score,
+              completedAt: completedAtIso,
+              forceActiveSubmit: true,
             },
           ],
         };
@@ -483,15 +526,28 @@ export default function StudentSoalRunner({
             const ahRes = administrasiConnected
               ? await syncAsesmenHarianScoreToMysql(ahPayload)
               : await syncAsesmenHarianScoreToFirestore(db, ahPayload);
-            if (ahRes?.updatedCount > 0) {
-              syncedAsesmenMateriList.push(matchedAgenda?.materi || link.setTitle || soalSet.title);
+            if (ahRes?.ok) {
+              const labelMateri = matchedAgenda?.materi || link.setTitle || soalSet.title;
+              if (!syncedAsesmenMateriList.includes(labelMateri)) {
+                syncedAsesmenMateriList.push(labelMateri);
+              }
             }
             anyScoreSynced = true;
             break;
-          } catch (ahErr) {
+          } catch (ahErr: any) {
             if (attempt === 0) {
               await new Promise((r) => setTimeout(r, 700));
             } else {
+              const rawMsg = String(ahErr?.message || '');
+              if (rawMsg.toLowerCase().includes('action tidak dikenal')) {
+                syncWarnings.push(
+                  'Jembatan PHP MySQL (soal_api.php) belum diperbarui untuk sinkronisasi otomatis Asesmen Harian.'
+                );
+              } else {
+                syncWarnings.push(
+                  `Kirim otomatis Asesmen Harian tertunda (${rawMsg || 'gangguan koneksi'}).`
+                );
+              }
               console.warn('Auto-sync nilai Asesmen Harian gagal (akan disinkronkan otomatis di panel admin):', ahErr);
             }
           }
@@ -511,6 +567,7 @@ export default function StudentSoalRunner({
       syncedTpKode,
       syncedKind,
       syncedAsesmenMateriList,
+      ...(syncWarnings.length > 0 ? { syncWarning: syncWarnings.join(' ') } : {}),
     });
     setIsCompleted(true);
     setIsSubmitting(false);
@@ -569,7 +626,7 @@ export default function StudentSoalRunner({
             Kartu soal "{soalSet.title}" belum memiliki butir soal yang diaktifkan.
           </p>
           <button
-            onClick={onExit}
+            onClick={handleExit}
             className="w-full py-3 bg-brand hover:bg-brand-hover text-white rounded-xl font-bold text-sm transition-colors cursor-pointer"
           >
             Kembali
@@ -641,8 +698,14 @@ export default function StudentSoalRunner({
               </div>
             )}
 
+            {finalResult.syncWarning && (
+              <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl px-4 py-2.5 text-xs font-bold text-amber-800 dark:text-amber-200">
+                {finalResult.syncWarning}
+              </div>
+            )}
+
             <button
-              onClick={onExit}
+              onClick={handleExit}
               className="w-full py-3.5 bg-brand hover:bg-brand-hover text-white rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <Home size={18} />
@@ -691,7 +754,7 @@ export default function StudentSoalRunner({
                 if (!isAdminPreview && currentStudent) {
                   deleteDoc(doc(db, 'active_sessions', `${currentStudent.id}_${sessionCourseId}`)).catch(() => {});
                 }
-                onExit();
+                handleExit();
               }}
               className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl transition-colors shrink-0 cursor-pointer"
               title="Keluar"

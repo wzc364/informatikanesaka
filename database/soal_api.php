@@ -89,6 +89,7 @@ function ensureTables(PDO $pdo): void {
             `title_timer_seconds` INT NOT NULL DEFAULT 900,
             `default_question_timer_seconds` INT NOT NULL DEFAULT 30,
             `shuffle_questions` TINYINT(1) NOT NULL DEFAULT 0,
+            `max_attempts` INT NOT NULL DEFAULT 1,
             `passing_score` INT NULL,
             `created_at` VARCHAR(40) NOT NULL,
             `updated_at` VARCHAR(40) NOT NULL,
@@ -97,6 +98,11 @@ function ensureTables(PDO $pdo): void {
             INDEX `idx_soal_sets_updated` (`updated_at`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     ");
+
+    $hasMaxAttempts = $pdo->query("SHOW COLUMNS FROM `soal_sets` LIKE 'max_attempts'")->fetch();
+    if (!$hasMaxAttempts) {
+        $pdo->exec("ALTER TABLE `soal_sets` ADD COLUMN `max_attempts` INT NOT NULL DEFAULT 1 AFTER `shuffle_questions`");
+    }
 
     $pdo->exec("
         CREATE TABLE IF NOT EXISTS `soal_questions` (
@@ -815,6 +821,7 @@ function mapSetRow(array $row): array {
         'titleTimerSeconds' => (int)($row['title_timer_seconds'] ?? 900),
         'defaultQuestionTimerSeconds' => (int)($row['default_question_timer_seconds'] ?? 30),
         'shuffleQuestions' => ((int)($row['shuffle_questions'] ?? 0)) === 1,
+        'maxAttempts' => array_key_exists('max_attempts', $row) && $row['max_attempts'] !== null ? max(0, (int)$row['max_attempts']) : 1,
         'createdAt' => (string)($row['created_at'] ?? ''),
         'updatedAt' => (string)($row['updated_at'] ?? ''),
     ];
@@ -979,8 +986,9 @@ try {
                 break;
             }
             $id = trim((string)($body['id'] ?? '')) ?: generateId('set');
+            $maxAttempts = array_key_exists('maxAttempts', $body) ? max(0, min(99, (int)$body['maxAttempts'])) : 1;
             $stmt = $pdo->prepare(
-                'INSERT INTO soal_sets (id, title, description, kelas, is_active, is_full_screen, is_score_visible, timer_mode, title_timer_seconds, default_question_timer_seconds, shuffle_questions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                'INSERT INTO soal_sets (id, title, description, kelas, is_active, is_full_screen, is_score_visible, timer_mode, title_timer_seconds, default_question_timer_seconds, shuffle_questions, max_attempts, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
             );
             $stmt->execute([
                 $id,
@@ -994,6 +1002,7 @@ try {
                 max(0, (int)($body['titleTimerSeconds'] ?? 900)),
                 max(5, (int)($body['defaultQuestionTimerSeconds'] ?? 30)),
                 !empty($body['shuffleQuestions']) ? 1 : 0,
+                $maxAttempts,
                 $now,
                 $now,
             ]);
@@ -1021,8 +1030,11 @@ try {
                 echo json_encode(['error' => 'Judul kartu soal tidak boleh kosong.']);
                 break;
             }
+            $maxAttempts = array_key_exists('maxAttempts', $body)
+                ? max(0, min(99, (int)$body['maxAttempts']))
+                : (int)($existing['maxAttempts'] ?? 1);
             $stmt = $pdo->prepare(
-                'UPDATE soal_sets SET title = ?, description = ?, kelas = ?, is_active = ?, is_full_screen = ?, is_score_visible = ?, timer_mode = ?, title_timer_seconds = ?, default_question_timer_seconds = ?, shuffle_questions = ?, updated_at = ? WHERE id = ?'
+                'UPDATE soal_sets SET title = ?, description = ?, kelas = ?, is_active = ?, is_full_screen = ?, is_score_visible = ?, timer_mode = ?, title_timer_seconds = ?, default_question_timer_seconds = ?, shuffle_questions = ?, max_attempts = ?, updated_at = ? WHERE id = ?'
             );
             $stmt->execute([
                 $title,
@@ -1035,6 +1047,7 @@ try {
                 array_key_exists('titleTimerSeconds', $body) ? max(0, (int)$body['titleTimerSeconds']) : $existing['titleTimerSeconds'],
                 array_key_exists('defaultQuestionTimerSeconds', $body) ? max(5, (int)$body['defaultQuestionTimerSeconds']) : $existing['defaultQuestionTimerSeconds'],
                 array_key_exists('shuffleQuestions', $body) ? ($body['shuffleQuestions'] ? 1 : 0) : ($existing['shuffleQuestions'] ? 1 : 0),
+                $maxAttempts,
                 $now,
                 $setId,
             ]);
@@ -1095,8 +1108,9 @@ try {
                         break;
                     }
                     $targetSetId = trim((string)($ns['id'] ?? '')) ?: generateId('set');
+                    $nsMaxAttempts = array_key_exists('maxAttempts', $ns) ? max(0, min(99, (int)$ns['maxAttempts'])) : 1;
                     $pdo->prepare(
-                        'INSERT INTO soal_sets (id, title, description, kelas, is_active, is_full_screen, is_score_visible, timer_mode, title_timer_seconds, default_question_timer_seconds, shuffle_questions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                        'INSERT INTO soal_sets (id, title, description, kelas, is_active, is_full_screen, is_score_visible, timer_mode, title_timer_seconds, default_question_timer_seconds, shuffle_questions, max_attempts, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
                     )->execute([
                         $targetSetId,
                         $title,
@@ -1109,6 +1123,7 @@ try {
                         max(0, (int)($ns['titleTimerSeconds'] ?? 900)),
                         max(5, (int)($ns['defaultQuestionTimerSeconds'] ?? 30)),
                         !empty($ns['shuffleQuestions']) ? 1 : 0,
+                        $nsMaxAttempts,
                         $now,
                         $now,
                     ]);
@@ -1667,9 +1682,9 @@ try {
             $isAdminReq = !empty($body['isAdmin']);
             $entries = isset($body['entries']) && is_array($body['entries']) ? $body['entries'] : [];
 
-            if ($kelas === '' || $tpId === '' || count($entries) === 0) {
+            if ($kelas === '' || ($tpId === '' && $fallbackTpKode === '') || count($entries) === 0) {
                 http_response_code(400);
-                echo json_encode(['error' => 'Parameter kelas, tpId, dan entries wajib diisi.']);
+                echo json_encode(['error' => 'Parameter kelas, TP (tpId atau tpKode), dan entries wajib diisi.']);
                 break;
             }
             if (!$isAdminReq && count($entries) !== 1) {
@@ -1684,9 +1699,12 @@ try {
 
             $pdo->beginTransaction();
             try {
-                $qTp = $pdo->prepare('SELECT * FROM tujuan_pembelajaran WHERE id = ? LIMIT 1');
-                $qTp->execute([$tpId]);
-                $tpRow = $qTp->fetch();
+                $tpRow = null;
+                if ($tpId !== '') {
+                    $qTp = $pdo->prepare('SELECT * FROM tujuan_pembelajaran WHERE id = ? LIMIT 1');
+                    $qTp->execute([$tpId]);
+                    $tpRow = $qTp->fetch();
+                }
                 if (!$tpRow && $fallbackTpKode !== '') {
                     $qTp2 = $pdo->prepare('SELECT * FROM tujuan_pembelajaran WHERE kode_tp = ? AND tahun_pelajaran = ? LIMIT 1');
                     $qTp2->execute([$fallbackTpKode, $ta]);
@@ -1698,7 +1716,7 @@ try {
                     echo json_encode(['error' => 'Tujuan Pembelajaran terkait tidak ditemukan di MySQL.']);
                     break;
                 }
-                $canonicalTpId = $tpRow ? trim((string)$tpRow['id']) : $tpId;
+                $canonicalTpId = $tpRow ? trim((string)$tpRow['id']) : ($tpId !== '' ? $tpId : $fallbackTpKode);
 
                 $tpIsSumatif = !empty($tpRow['is_sumatif']);
                 $tpIsPraktikum = !empty($tpRow['is_praktikum']);
@@ -1802,6 +1820,7 @@ try {
                 $existingItem = $preferred ? mapSumatifRowPhp($preferred) : null;
                 $targetId = $existingItem ? (string)$existingItem['id'] : $autoId;
                 $mergedScores = ($existingItem && is_array($existingItem['scores'])) ? $existingItem['scores'] : [];
+                $mergedNotes = ($existingItem && is_array($existingItem['notes'])) ? $existingItem['notes'] : [];
 
                 $updatedCount = 0;
                 foreach ($entries as $ent) {
@@ -1809,6 +1828,15 @@ try {
                     $sid = trim((string)($ent['studentId'] ?? ''));
                     if ($sid === '' || !isset($ent['score']) || !is_numeric($ent['score'])) continue;
                     $cleanScore = (int)round(max(0, min(100, (float)$ent['score'])));
+
+                    $clearedKey = '__cleared_' . $sid;
+                    $clearedAt = isset($mergedNotes[$clearedKey]) ? trim((string)$mergedNotes[$clearedKey]) : '';
+                    $completedAt = trim((string)($ent['completedAt'] ?? ''));
+                    $forceActiveSubmit = !empty($ent['forceActiveSubmit']);
+                    if (!$forceActiveSubmit && $clearedAt !== '' && ($completedAt === '' || strcmp($completedAt, $clearedAt) <= 0)) {
+                        continue;
+                    }
+
                     $hasPrev = array_key_exists($sid, $mergedScores) && $mergedScores[$sid] !== '' && $mergedScores[$sid] !== null && is_numeric($mergedScores[$sid]);
                     $prevNum = $hasPrev ? (float)$mergedScores[$sid] : null;
 
@@ -1822,8 +1850,13 @@ try {
                             $updatedCount++;
                         }
                     } else {
+                        if (!$hasPrev || $prevNum != $cleanScore) {
+                            $updatedCount++;
+                        }
                         $mergedScores[$sid] = $cleanScore;
-                        $updatedCount++;
+                    }
+                    if (array_key_exists($clearedKey, $mergedNotes)) {
+                        unset($mergedNotes[$clearedKey]);
                     }
                 }
 
@@ -1840,7 +1873,7 @@ try {
                     'tpKode' => $existingItem['tpKode'] ?? $resolvedTpKode,
                     'bobot' => $existingItem['bobot'] ?? 1,
                     'scores' => $mergedScores,
-                    'notes' => $existingItem['notes'] ?? [],
+                    'notes' => $mergedNotes,
                     'createdAt' => $existingItem['createdAt'] ?? $now,
                     'updatedAt' => $now,
                 ], $targetId, $now);
@@ -1995,6 +2028,7 @@ try {
                 $existingItem = $preferred ? mapAsesmenHarianRowPhp($preferred) : null;
                 $targetId = $existingItem ? (string)$existingItem['id'] : $agendaId;
                 $mergedScores = ($existingItem && is_array($existingItem['scores'])) ? $existingItem['scores'] : [];
+                $mergedNotes = ($existingItem && is_array($existingItem['notes'])) ? $existingItem['notes'] : [];
 
                 $updatedCount = 0;
                 foreach ($entries as $ent) {
@@ -2002,6 +2036,15 @@ try {
                     $sid = trim((string)($ent['studentId'] ?? ''));
                     if ($sid === '' || isset($absentMap[$sid]) || !isset($ent['score']) || !is_numeric($ent['score'])) continue;
                     $cleanScore = (int)round(max(0, min(100, (float)$ent['score'])));
+
+                    $clearedKey = '__cleared_' . $sid;
+                    $clearedAt = isset($mergedNotes[$clearedKey]) ? trim((string)$mergedNotes[$clearedKey]) : '';
+                    $completedAt = trim((string)($ent['completedAt'] ?? ''));
+                    $forceActiveSubmit = !empty($ent['forceActiveSubmit']);
+                    if (!$forceActiveSubmit && $clearedAt !== '' && ($completedAt === '' || strcmp($completedAt, $clearedAt) <= 0)) {
+                        continue;
+                    }
+
                     $hasPrev = array_key_exists($sid, $mergedScores) && $mergedScores[$sid] !== '' && $mergedScores[$sid] !== null && is_numeric($mergedScores[$sid]);
                     $prevNum = $hasPrev ? (float)$mergedScores[$sid] : null;
 
@@ -2015,8 +2058,13 @@ try {
                             $updatedCount++;
                         }
                     } else {
+                        if (!$hasPrev || $prevNum != $cleanScore) {
+                            $updatedCount++;
+                        }
                         $mergedScores[$sid] = $cleanScore;
-                        $updatedCount++;
+                    }
+                    if (array_key_exists($clearedKey, $mergedNotes)) {
+                        unset($mergedNotes[$clearedKey]);
                     }
                 }
 
@@ -2032,7 +2080,7 @@ try {
                     'tpId' => $existingItem['tpId'] ?? $tpId,
                     'tpKode' => $existingItem['tpKode'] ?? $tpKode,
                     'scores' => $mergedScores,
-                    'notes' => $existingItem['notes'] ?? [],
+                    'notes' => $mergedNotes,
                     'createdAt' => $existingItem['createdAt'] ?? $now,
                     'updatedAt' => $now,
                 ], $targetId, $now);

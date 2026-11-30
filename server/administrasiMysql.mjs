@@ -820,15 +820,20 @@ async function syncSumatifScoreInMysql(activePool, params) {
   try {
     await conn.beginTransaction();
 
-    let [tpRows] = await conn.execute(
-      'SELECT * FROM tujuan_pembelajaran WHERE id = ? LIMIT 1',
-      [tpId]
-    );
+    let tpRows = [];
+    if (tpId) {
+      const [rowsById] = await conn.execute(
+        'SELECT * FROM tujuan_pembelajaran WHERE id = ? LIMIT 1',
+        [tpId]
+      );
+      tpRows = rowsById;
+    }
     if ((!Array.isArray(tpRows) || tpRows.length === 0) && fallbackTpKode) {
-      [tpRows] = await conn.execute(
+      const [rowsByKode] = await conn.execute(
         'SELECT * FROM tujuan_pembelajaran WHERE kode_tp = ? AND tahun_pelajaran = ? LIMIT 1',
         [fallbackTpKode, ta]
       );
+      tpRows = rowsByKode;
     }
     const tpRow = Array.isArray(tpRows) && tpRows[0] ? tpRows[0] : null;
     if (!tpRow && !isAdmin) {
@@ -838,7 +843,7 @@ async function syncSumatifScoreInMysql(activePool, params) {
         payload: { error: 'Tujuan Pembelajaran terkait tidak ditemukan di MySQL.' },
       };
     }
-    const canonicalTpId = String(tpRow?.id || tpId).trim();
+    const canonicalTpId = String(tpRow?.id || tpId || fallbackTpKode).trim();
 
     const tpIsSumatif = Boolean(tpRow?.is_sumatif);
     const tpIsPraktikum = Boolean(tpRow?.is_praktikum);
@@ -927,6 +932,11 @@ async function syncSumatifScoreInMysql(activePool, params) {
         ? existingItem.scores
         : {}),
     };
+    const mergedNotes = {
+      ...(existingItem?.notes && typeof existingItem.notes === 'object'
+        ? existingItem.notes
+        : {}),
+    };
 
     let updatedCount = 0;
     for (const entry of normalizedEntries) {
@@ -934,6 +944,15 @@ async function syncSumatifScoreInMysql(activePool, params) {
       if (!sid) continue;
       const cleanScore = Math.round(Math.max(0, Math.min(100, Number(entry.score))));
       if (!Number.isFinite(cleanScore)) continue;
+
+      const clearedKey = `__cleared_${sid}`;
+      const clearedAt = String(mergedNotes[clearedKey] || '').trim();
+      const completedAt = String(entry.completedAt || '').trim();
+      const forceActiveSubmit = Boolean(entry.forceActiveSubmit);
+      if (!forceActiveSubmit && clearedAt && (!completedAt || completedAt <= clearedAt)) {
+        continue;
+      }
+
       const prevRaw = mergedScores[sid];
       const hasPrev = prevRaw !== undefined && prevRaw !== null && prevRaw !== '';
       const prevNum = hasPrev ? Number(prevRaw) : NaN;
@@ -948,8 +967,13 @@ async function syncSumatifScoreInMysql(activePool, params) {
           updatedCount++;
         }
       } else {
+        if (!hasPrev || Number.isNaN(prevNum) || prevNum !== cleanScore) {
+          updatedCount++;
+        }
         mergedScores[sid] = cleanScore;
-        updatedCount++;
+      }
+      if (clearedKey in mergedNotes) {
+        delete mergedNotes[clearedKey];
       }
     }
 
@@ -968,7 +992,7 @@ async function syncSumatifScoreInMysql(activePool, params) {
         tpKode: existingItem?.tpKode || resolvedTpKode,
         bobot: existingItem?.bobot || 1,
         scores: mergedScores,
-        notes: existingItem?.notes || {},
+        notes: mergedNotes,
         createdAt: existingItem?.createdAt || now,
         updatedAt: now,
       },
@@ -1118,6 +1142,11 @@ async function syncAsesmenHarianScoreInMysql(activePool, params) {
         ? existingItem.scores
         : {}),
     };
+    const mergedNotes = {
+      ...(existingItem?.notes && typeof existingItem.notes === 'object'
+        ? existingItem.notes
+        : {}),
+    };
 
     let updatedCount = 0;
     for (const entry of normalizedEntries) {
@@ -1125,6 +1154,15 @@ async function syncAsesmenHarianScoreInMysql(activePool, params) {
       if (!sid || absentSet.has(sid)) continue;
       const cleanScore = Math.round(Math.max(0, Math.min(100, Number(entry.score))));
       if (!Number.isFinite(cleanScore)) continue;
+
+      const clearedKey = `__cleared_${sid}`;
+      const clearedAt = String(mergedNotes[clearedKey] || '').trim();
+      const completedAt = String(entry.completedAt || '').trim();
+      const forceActiveSubmit = Boolean(entry.forceActiveSubmit);
+      if (!forceActiveSubmit && clearedAt && (!completedAt || completedAt <= clearedAt)) {
+        continue;
+      }
+
       const prevRaw = mergedScores[sid];
       const hasPrev = prevRaw !== undefined && prevRaw !== null && prevRaw !== '';
       const prevNum = hasPrev ? Number(prevRaw) : NaN;
@@ -1139,8 +1177,13 @@ async function syncAsesmenHarianScoreInMysql(activePool, params) {
           updatedCount++;
         }
       } else {
+        if (!hasPrev || Number.isNaN(prevNum) || prevNum !== cleanScore) {
+          updatedCount++;
+        }
         mergedScores[sid] = cleanScore;
-        updatedCount++;
+      }
+      if (clearedKey in mergedNotes) {
+        delete mergedNotes[clearedKey];
       }
     }
 
@@ -1158,7 +1201,7 @@ async function syncAsesmenHarianScoreInMysql(activePool, params) {
         tpId: existingItem?.tpId || tpId,
         tpKode: existingItem?.tpKode || tpKode,
         scores: mergedScores,
-        notes: existingItem?.notes || {},
+        notes: mergedNotes,
         createdAt: existingItem?.createdAt || now,
         updatedAt: now,
       },
@@ -1444,6 +1487,8 @@ export async function handleAdministrasiApiRequest({ method, subPath, body, auth
         studentNis: String(e?.studentNis || '').trim(),
         studentName: String(e?.studentName || '').trim(),
         score: Number(e?.score),
+        completedAt: String(e?.completedAt || '').trim(),
+        forceActiveSubmit: Boolean(e?.forceActiveSubmit),
       }))
       .filter((e) => e.studentId !== '' && Number.isFinite(e.score));
 
@@ -1468,10 +1513,11 @@ export async function handleAdministrasiApiRequest({ method, subPath, body, auth
 
     const kelas = String(body?.kelas || '').trim();
     const tpId = String(body?.tpId || '').trim();
-    if (!kelas || !tpId) {
+    const tpKode = String(body?.tpKode || '').trim();
+    if (!kelas || (!tpId && !tpKode)) {
       return {
         status: 400,
-        payload: { error: 'Parameter kelas dan tpId wajib diisi untuk sinkronisasi TP.' },
+        payload: { error: 'Parameter kelas dan TP (tpId atau tpKode) wajib diisi untuk sinkronisasi.' },
       };
     }
 
@@ -1545,6 +1591,8 @@ export async function handleAdministrasiApiRequest({ method, subPath, body, auth
         studentNis: String(e?.studentNis || '').trim(),
         studentName: String(e?.studentName || '').trim(),
         score: Number(e?.score),
+        completedAt: String(e?.completedAt || '').trim(),
+        forceActiveSubmit: Boolean(e?.forceActiveSubmit),
       }))
       .filter((e) => e.studentId !== '' && Number.isFinite(e.score));
 

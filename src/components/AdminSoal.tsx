@@ -399,6 +399,12 @@ export default function AdminSoal({
     return s.soalType === 'sumatif' ? 'sumatif' : 'biasa';
   };
 
+  const getEffectiveMaxAttempts = (s: SoalSet): number => {
+    if (getSetSoalType(s) === 'sumatif') return 1;
+    const raw = setTpLinks[s.id]?.maxAttempts ?? s.maxAttempts ?? 1;
+    return Math.max(0, Math.min(99, Number(raw) || 0));
+  };
+
   const toggleKelasChip = (currentVal: string, targetClass: string): string => {
     const cleanTarget = targetClass.trim();
     if (!cleanTarget || cleanTarget.toLowerCase() === 'semua kelas') {
@@ -437,7 +443,11 @@ export default function AdminSoal({
     setId: string,
     tpId: string,
     soalType: SoalSetType,
-    options?: { silent?: boolean; sumatifTargetKind?: SumatifTargetKind | null }
+    options?: {
+      silent?: boolean;
+      sumatifTargetKind?: SumatifTargetKind | null;
+      maxAttempts?: number;
+    }
   ): Promise<SoalSetTpLink | null> => {
     if (!setId) return null;
     const cleanTpId = (tpId || '').trim();
@@ -446,7 +456,16 @@ export default function AdminSoal({
       : null;
 
     const existing = setTpLinks[setId];
-    if (!matchedTp && soalType === 'biasa' && !existing) {
+    const resolvedMaxAttempts =
+      soalType === 'sumatif'
+        ? 1
+        : options?.maxAttempts !== undefined
+        ? Math.max(0, Math.min(99, Number(options.maxAttempts) || 0))
+        : existing?.maxAttempts !== undefined
+        ? Math.max(0, Math.min(99, Number(existing.maxAttempts) || 0))
+        : 1;
+
+    if (!matchedTp && soalType === 'biasa' && !existing && resolvedMaxAttempts === 1) {
       return null;
     }
 
@@ -468,7 +487,7 @@ export default function AdminSoal({
     }
 
     const nextLink: SoalSetTpLink | null =
-      matchedTp || soalType === 'sumatif'
+      matchedTp || soalType === 'sumatif' || resolvedMaxAttempts !== 1
         ? {
             ...(matchedTp
               ? {
@@ -479,6 +498,7 @@ export default function AdminSoal({
                 }
               : {}),
             soalType,
+            maxAttempts: resolvedMaxAttempts,
             ...(resolvedTargetKind ? { sumatifTargetKind: resolvedTargetKind } : {}),
             updatedAt: new Date().toISOString(),
           }
@@ -739,6 +759,7 @@ export default function AdminSoal({
   const [setTpId, setSetTpId] = useState('');
   const [setSoalType, setSetSoalType] = useState<SoalSetType>('biasa');
   const [setSumatifTargetKind, setSetSumatifTargetKind] = useState<SumatifTargetKind | ''>('');
+  const [setMaxAttempts, setSetMaxAttempts] = useState<number>(1);
   const [setIsActive, setSetIsActive] = useState(true);
   const [isSavingSet, setIsSavingSet] = useState(false);
 
@@ -748,6 +769,7 @@ export default function AdminSoal({
   const [cfgKelas, setCfgKelas] = useState('Semua Kelas');
   const [cfgTpId, setCfgTpId] = useState('');
   const [cfgSumatifTargetKind, setCfgSumatifTargetKind] = useState<SumatifTargetKind | ''>('');
+  const [cfgMaxAttempts, setCfgMaxAttempts] = useState<number>(1);
   const [cfgTimerMode, setCfgTimerMode] = useState<'per_judul' | 'per_soal'>('per_judul');
   const [cfgTitleMinutes, setCfgTitleMinutes] = useState(15);
   const [cfgTitleSeconds, setCfgTitleSeconds] = useState(0);
@@ -1041,6 +1063,7 @@ export default function AdminSoal({
     setSetTpId('');
     setSetSoalType('biasa');
     setSetSumatifTargetKind('');
+    setSetMaxAttempts(1);
     setSetIsActive(true);
     setIsSetModalOpen(true);
   };
@@ -1054,6 +1077,7 @@ export default function AdminSoal({
     setSetTpId(existingLink?.tpId || '');
     setSetSoalType(getSetSoalType(s));
     setSetSumatifTargetKind(existingLink?.sumatifTargetKind || '');
+    setSetMaxAttempts(getEffectiveMaxAttempts(s));
     setSetIsActive(s.isActive);
     setIsSetModalOpen(true);
   };
@@ -1061,9 +1085,21 @@ export default function AdminSoal({
   const handleSaveSet = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!setTitle.trim()) return;
+    if (setSoalType === 'sumatif' && setTpId) {
+      const chosenTp = tpList.find((t) => t.id === setTpId) || allTp.find((t) => t.id === setTpId);
+      if (chosenTp) {
+        const checkTarget = resolveSumatifTargetForTp(chosenTp, setSumatifTargetKind || undefined);
+        if (checkTarget.requiresChoice) {
+          showToast(`TP ${chosenTp.kodeTp} memiliki Sumatif & Praktikum. Pilih salah satu target dahulu!`);
+          return;
+        }
+      }
+    }
     if (!ensureAuthBeforeWrite()) return;
     setIsSavingSet(true);
     setSoalActionError(null);
+    const effectiveMaxAttempts =
+      setSoalType === 'sumatif' ? 1 : Math.max(0, Math.min(99, Number(setMaxAttempts) || 0));
     try {
       if (editingSet) {
         await soalApiFetch(`/api/soal/sets/${encodeURIComponent(editingSet.id)}`, {
@@ -1073,11 +1109,13 @@ export default function AdminSoal({
             description: setDesc.trim(),
             kelas: setKelas.trim() || 'Semua Kelas',
             isActive: setIsActive,
+            maxAttempts: effectiveMaxAttempts,
           }),
         });
         const savedLink = await saveSetConfigLink(editingSet.id, setTpId, setSoalType, {
           silent: true,
           sumatifTargetKind: setSoalType === 'sumatif' ? (setSumatifTargetKind || null) : null,
+          maxAttempts: effectiveMaxAttempts,
         });
         await onRefreshSoal?.();
         if (
@@ -1110,12 +1148,14 @@ export default function AdminSoal({
             titleTimerSeconds: 900,
             defaultQuestionTimerSeconds: 30,
             shuffleQuestions: false,
+            maxAttempts: effectiveMaxAttempts,
           }),
         });
         if (res?.set?.id) {
           await saveSetConfigLink(res.set.id, setTpId, setSoalType, {
             silent: true,
             sumatifTargetKind: setSoalType === 'sumatif' ? (setSumatifTargetKind || null) : null,
+            maxAttempts: effectiveMaxAttempts,
           });
         }
         await onRefreshSoal?.();
@@ -1138,6 +1178,7 @@ export default function AdminSoal({
     if (!ensureAuthBeforeWrite()) return;
     setDuplicatingSetId(sourceSet.id);
     setSoalActionError(null);
+    const sourceMaxAttempts = getEffectiveMaxAttempts(sourceSet);
     try {
       const copyTitle = `${sourceSet.title} (Salinan)`;
       const res = await soalApiFetch('/api/soal/sets', {
@@ -1153,6 +1194,7 @@ export default function AdminSoal({
           titleTimerSeconds: sourceSet.titleTimerSeconds ?? 900,
           defaultQuestionTimerSeconds: sourceSet.defaultQuestionTimerSeconds ?? 30,
           shuffleQuestions: Boolean(sourceSet.shuffleQuestions),
+          maxAttempts: sourceMaxAttempts,
         }),
       });
       const newSetId: string | undefined = res?.set?.id || res?.id;
@@ -1195,6 +1237,7 @@ export default function AdminSoal({
       await saveSetConfigLink(newSetId, sourceLink?.tpId || '', sourceType, {
         silent: true,
         sumatifTargetKind: sourceLink?.sumatifTargetKind || null,
+        maxAttempts: sourceMaxAttempts,
       });
 
       await onRefreshSoal?.();
@@ -1229,6 +1272,7 @@ export default function AdminSoal({
     setCfgKelas(s.kelas || 'Semua Kelas');
     setCfgTpId(setTpLinks[s.id]?.tpId || '');
     setCfgSumatifTargetKind(setTpLinks[s.id]?.sumatifTargetKind || '');
+    setCfgMaxAttempts(getEffectiveMaxAttempts(s));
     setCfgTimerMode(s.timerMode || 'per_judul');
     const totalSec = s.titleTimerSeconds ?? 900;
     setCfgTitleMinutes(Math.floor(totalSec / 60));
@@ -1242,9 +1286,21 @@ export default function AdminSoal({
 
   const handleSaveSettings = async () => {
     if (!settingsModalSet) return;
+    if (cfgSoalType === 'sumatif' && cfgTpId) {
+      const chosenTp = tpList.find((t) => t.id === cfgTpId) || allTp.find((t) => t.id === cfgTpId);
+      if (chosenTp) {
+        const checkTarget = resolveSumatifTargetForTp(chosenTp, cfgSumatifTargetKind || undefined);
+        if (checkTarget.requiresChoice) {
+          showToast(`TP ${chosenTp.kodeTp} memiliki Sumatif & Praktikum. Pilih salah satu target dahulu!`);
+          return;
+        }
+      }
+    }
     if (!ensureAuthBeforeWrite()) return;
     setIsSavingCfg(true);
     setSoalActionError(null);
+    const effectiveCfgMaxAttempts =
+      cfgSoalType === 'sumatif' ? 1 : Math.max(0, Math.min(99, Number(cfgMaxAttempts) || 0));
     try {
       const totalSec = Math.max(0, (Number(cfgTitleMinutes) || 0) * 60 + (Number(cfgTitleSeconds) || 0));
       await soalApiFetch(`/api/soal/sets/${encodeURIComponent(settingsModalSet.id)}`, {
@@ -1258,11 +1314,13 @@ export default function AdminSoal({
           isScoreVisible: cfgScoreVisible,
           shuffleQuestions: cfgShuffle,
           isActive: cfgIsActive,
+          maxAttempts: effectiveCfgMaxAttempts,
         }),
       });
       const savedLink = await saveSetConfigLink(settingsModalSet.id, cfgTpId, cfgSoalType, {
         silent: true,
         sumatifTargetKind: cfgSoalType === 'sumatif' ? (cfgSumatifTargetKind || null) : null,
+        maxAttempts: effectiveCfgMaxAttempts,
       });
       await onRefreshSoal?.();
       if (
@@ -2681,8 +2739,15 @@ export default function AdminSoal({
                           </div>
                         )}
                       </div>
-                      <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 pt-1 border-t border-slate-200/80 dark:border-slate-700/80">
+                      <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 pt-1 border-t border-slate-200/80 dark:border-slate-700/80 gap-2 flex-wrap">
                         <span>{set.isFullScreen ? '🔒 Wajib Fullscreen (Anti-Curang)' : '🔓 Mode Normal'}</span>
+                        <span className="font-bold text-slate-700 dark:text-slate-300">
+                          {isSumatif
+                            ? '🎯 Maks 1x (Sumatif)'
+                            : getEffectiveMaxAttempts(set) === 0
+                            ? '♾️ Percobaan Bebas'
+                            : `🎯 Maks ${getEffectiveMaxAttempts(set)}x Percobaan`}
+                        </span>
                         <span>{set.isScoreVisible !== false ? '👁️ Nilai Tampil' : '👁️‍🗨️ Nilai Tersembunyi'}</span>
                       </div>
                     </div>
@@ -2850,6 +2915,13 @@ export default function AdminSoal({
                             🔒 Anti-Curang Fullscreen
                           </span>
                         )}
+                        <span className="text-[10px] font-black px-2.5 py-0.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700">
+                          {selectedType === 'sumatif'
+                            ? 'Maks 1x Pengerjaan'
+                            : getEffectiveMaxAttempts(selectedSet) === 0
+                            ? 'Percobaan Tidak Terbatas'
+                            : `Maks ${getEffectiveMaxAttempts(selectedSet)}x Percobaan`}
+                        </span>
                         <span className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
                           <Target size={11} />
                           {setTpLinks[selectedSet.id]?.tpKode
@@ -3417,6 +3489,61 @@ export default function AdminSoal({
                 />
               </div>
 
+              {/* Batas Pengerjaan / Percobaan Siswa */}
+              {setSoalType === 'sumatif' ? (
+                <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 text-xs space-y-1">
+                  <p className="font-black text-rose-800 dark:text-rose-300 flex items-center gap-1.5">
+                    <Lock size={14} />
+                    Batas Pengerjaan Soal Sumatif: 1 Kali (Terkunci)
+                  </p>
+                  <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300/90 leading-relaxed">
+                    Siswa hanya bisa mengerjakan Soal Sumatif 1 kali. Untuk mengizinkan siswa mengulang, hapus hasil sumatif siswa tersebut di menu <strong>Hasil Asesmen</strong>.
+                  </p>
+                </div>
+              ) : (
+                <div className="p-3.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl space-y-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <span className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200 block">
+                        Maksimal Percobaan Siswa (Bank Soal / Asesmen Harian)
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                        Atur berapa kali siswa boleh mengerjakan soal ini (0 = Tidak Terbatas).
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      max={99}
+                      value={setMaxAttempts}
+                      onChange={(e) => setSetMaxAttempts(Math.max(0, Math.min(99, parseInt(e.target.value, 10) || 0)))}
+                      className="w-20 px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-center text-sm font-black text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { val: 1, label: '1x (Sekali)' },
+                      { val: 2, label: '2x Percobaan' },
+                      { val: 3, label: '3x Percobaan' },
+                      { val: 0, label: 'Tidak Terbatas (∞)' },
+                    ].map((preset) => (
+                      <button
+                        key={preset.val}
+                        type="button"
+                        onClick={() => setSetMaxAttempts(preset.val)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                          setMaxAttempts === preset.val
+                            ? 'bg-brand text-white border-brand'
+                            : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <label className="flex items-center justify-between p-3.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl cursor-pointer">
                 <div>
                   <span className="text-sm font-black text-slate-900 dark:text-slate-100 block">Aktifkan Kartu Soal</span>
@@ -3724,6 +3851,61 @@ export default function AdminSoal({
                   <p className="text-[11px] text-amber-800 dark:text-amber-300 font-medium">
                     Digunakan bila soal tidak memiliki timer khusus. Anda tetap bisa mengatur timer unik di setiap soal saat edit/tambah soal.
                   </p>
+                </div>
+              )}
+
+              {/* Batas Pengerjaan Siswa di Setting */}
+              {cfgSoalType === 'sumatif' ? (
+                <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 text-xs space-y-1">
+                  <p className="font-black text-rose-800 dark:text-rose-300 flex items-center gap-1.5">
+                    <Lock size={14} />
+                    Batas Pengerjaan Soal Sumatif: 1 Kali (Terkunci)
+                  </p>
+                  <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300/90 leading-relaxed">
+                    Soal Sumatif hanya dapat dikerjakan 1 kali oleh siswa, kecuali guru menghapus hasil sumatif siswa tersebut di menu <strong>Hasil Asesmen</strong>.
+                  </p>
+                </div>
+              ) : (
+                <div className="p-4 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-2xl space-y-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <span className="text-sm font-black text-slate-900 dark:text-slate-100 block">
+                        Maksimal Percobaan Siswa (Bank Soal)
+                      </span>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        Berlaku juga saat Bank Soal dipakai di Asesmen Harian (0 = Tidak Terbatas).
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      max={99}
+                      value={cfgMaxAttempts}
+                      onChange={(e) => setCfgMaxAttempts(Math.max(0, Math.min(99, parseInt(e.target.value, 10) || 0)))}
+                      className="w-20 px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-center text-sm font-black text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { val: 1, label: '1x (Sekali)' },
+                      { val: 2, label: '2x Percobaan' },
+                      { val: 3, label: '3x Percobaan' },
+                      { val: 0, label: 'Tidak Terbatas (∞)' },
+                    ].map((preset) => (
+                      <button
+                        key={preset.val}
+                        type="button"
+                        onClick={() => setCfgMaxAttempts(preset.val)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                          cfgMaxAttempts === preset.val
+                            ? 'bg-brand text-white border-brand'
+                            : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 

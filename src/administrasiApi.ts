@@ -227,6 +227,15 @@ export async function administrasiDelete(
   );
 }
 
+export interface SyncScoreEntry {
+  studentId: string;
+  studentNis?: string;
+  studentName?: string;
+  score: number;
+  completedAt?: string;
+  forceActiveSubmit?: boolean;
+}
+
 export interface SyncSumatifScoreParams {
   tahunPelajaran: string;
   semester: string;
@@ -236,7 +245,7 @@ export interface SyncSumatifScoreParams {
   targetKind?: 'sumatif' | 'praktikum';
   soalSetTitle?: string;
   overwriteMode?: 'highest' | 'latest' | 'fill_empty';
-  entries: Array<{ studentId: string; studentNis?: string; studentName?: string; score: number }>;
+  entries: SyncScoreEntry[];
 }
 
 export async function syncSumatifScoreToMysql(
@@ -282,6 +291,8 @@ export async function syncSumatifScoreToFirestore(
     .map((e) => ({
       studentId: String(e?.studentId || '').trim(),
       score: Math.round(Math.max(0, Math.min(100, Number(e?.score)))),
+      completedAt: String(e?.completedAt || '').trim(),
+      forceActiveSubmit: Boolean(e?.forceActiveSubmit),
     }))
     .filter((e) => e.studentId !== '' && Number.isFinite(e.score));
 
@@ -378,8 +389,20 @@ export async function syncSumatifScoreToFirestore(
     const mergedScores: Record<string, number> = {
       ...(existing?.scores && typeof existing.scores === 'object' ? existing.scores : {}),
     };
+    const mergedNotes: Record<string, string> = {
+      ...(existing?.notes && typeof existing.notes === 'object' ? existing.notes : {}),
+    };
     let txUpdated = 0;
     for (const entry of validEntries) {
+      const clearedKey = `__cleared_${entry.studentId}`;
+      const clearedAt = String(mergedNotes[clearedKey] || '').trim();
+      if (
+        !entry.forceActiveSubmit &&
+        clearedAt &&
+        (!entry.completedAt || entry.completedAt <= clearedAt)
+      ) {
+        continue;
+      }
       const prevRaw = mergedScores[entry.studentId];
       const hasPrev = prevRaw !== undefined && prevRaw !== null && String(prevRaw) !== '';
       const prevNum = hasPrev ? Number(prevRaw) : NaN;
@@ -398,6 +421,9 @@ export async function syncSumatifScoreToFirestore(
         }
         mergedScores[entry.studentId] = entry.score;
       }
+      if (clearedKey in mergedNotes) {
+        delete mergedNotes[clearedKey];
+      }
     }
 
     const payload: NilaiSumatifItem = {
@@ -413,12 +439,12 @@ export async function syncSumatifScoreToFirestore(
       tpKode: existing?.tpKode || resolvedTpKode,
       bobot: Number(existing?.bobot || 1) || 1,
       scores: mergedScores,
-      notes: existing?.notes || {},
+      notes: mergedNotes,
       createdAt: existing?.createdAt || nowIso,
       updatedAt: nowIso,
     };
 
-    tx.set(targetRef, payload, { merge: true });
+    tx.set(targetRef, payload);
     updatedCount = txUpdated;
     savedItem = payload;
   });
@@ -442,7 +468,7 @@ export interface SyncAsesmenHarianScoreParams {
   tpId?: string;
   tpKode?: string;
   overwriteMode?: 'highest' | 'latest' | 'fill_empty';
-  entries: Array<{ studentId: string; studentNis?: string; studentName?: string; score: number }>;
+  entries: SyncScoreEntry[];
 }
 
 export async function syncAsesmenHarianScoreToMysql(
@@ -485,6 +511,8 @@ export async function syncAsesmenHarianScoreToFirestore(
     .map((e) => ({
       studentId: String(e?.studentId || '').trim(),
       score: Math.round(Math.max(0, Math.min(100, Number(e?.score)))),
+      completedAt: String(e?.completedAt || '').trim(),
+      forceActiveSubmit: Boolean(e?.forceActiveSubmit),
     }))
     .filter((e) => e.studentId !== '' && Number.isFinite(e.score));
   if (validEntries.length === 0) {
@@ -569,12 +597,24 @@ export async function syncAsesmenHarianScoreToFirestore(
     const mergedScores: Record<string, number> = {
       ...(existing?.scores && typeof existing.scores === 'object' ? existing.scores : {}),
     };
+    const mergedNotes: Record<string, string> = {
+      ...(existing?.notes && typeof existing.notes === 'object' ? existing.notes : {}),
+    };
     let txUpdated = 0;
     let txSkipped = 0;
 
     for (const entry of validEntries) {
       if (absentSet.has(entry.studentId)) {
         txSkipped++;
+        continue;
+      }
+      const clearedKey = `__cleared_${entry.studentId}`;
+      const clearedAt = String(mergedNotes[clearedKey] || '').trim();
+      if (
+        !entry.forceActiveSubmit &&
+        clearedAt &&
+        (!entry.completedAt || entry.completedAt <= clearedAt)
+      ) {
         continue;
       }
       const prevRaw = mergedScores[entry.studentId];
@@ -595,6 +635,9 @@ export async function syncAsesmenHarianScoreToFirestore(
         }
         mergedScores[entry.studentId] = entry.score;
       }
+      if (clearedKey in mergedNotes) {
+        delete mergedNotes[clearedKey];
+      }
     }
 
     const payload: NilaiAsesmenHarianItem = {
@@ -608,12 +651,12 @@ export async function syncAsesmenHarianScoreToFirestore(
       tpId: existing?.tpId || tpId,
       tpKode: existing?.tpKode || tpKode,
       scores: mergedScores,
-      notes: existing?.notes || {},
+      notes: mergedNotes,
       createdAt: existing?.createdAt || nowIso,
       updatedAt: nowIso,
     };
 
-    tx.set(targetRef, payload, { merge: true });
+    tx.set(targetRef, payload);
     updatedCount = txUpdated;
     skippedAbsentCount = txSkipped;
     savedItem = payload;

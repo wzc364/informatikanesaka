@@ -10,6 +10,7 @@ export interface SoalSetTpLink {
   tahunPelajaran?: string;
   soalType?: SoalSetType;
   sumatifTargetKind?: SumatifTargetKind;
+  maxAttempts?: number;
   updatedAt?: string;
 }
 
