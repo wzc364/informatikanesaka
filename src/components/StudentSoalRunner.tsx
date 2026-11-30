@@ -638,9 +638,9 @@ export default function StudentSoalRunner({
 
   // Completion screen
   if (isCompleted && finalResult) {
-    const canSeeScore = isAdminPreview || (soalSet.isScoreVisible ?? true);
+    const canSeeScore = true;
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4 md:p-8 font-sans transition-colors">
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-4 md:p-8 font-sans transition-colors">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-lg overflow-hidden shadow-md text-center">
           <div className="bg-emerald-600 px-8 py-9 text-white">
             <div className="w-16 h-16 bg-white/15 border border-white/25 rounded-2xl flex items-center justify-center mx-auto mb-4">
