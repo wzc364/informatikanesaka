@@ -1,11 +1,24 @@
-import { collection, Firestore, getDocs, writeBatch } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  Firestore,
+  getDoc,
+  getDocs,
+  query,
+  runTransaction,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
 import {
   AbsensiRecord,
   AgendaHarianItem,
+  getTodayIsoDate,
   JadwalPelajaranItem,
   NilaiAsesmenHarianItem,
   NilaiRaporEntry,
   NilaiSumatifItem,
+  SemesterType,
+  slugifyTermPart,
   TujuanPembelajaranItem,
 } from './administrasiTypes';
 
@@ -223,7 +236,7 @@ export interface SyncSumatifScoreParams {
   targetKind?: 'sumatif' | 'praktikum';
   soalSetTitle?: string;
   overwriteMode?: 'highest' | 'latest' | 'fill_empty';
-  entries: Array<{ studentId: string; studentNis?: string; score: number }>;
+  entries: Array<{ studentId: string; studentNis?: string; studentName?: string; score: number }>;
 }
 
 export async function syncSumatifScoreToMysql(
@@ -246,6 +259,179 @@ export async function syncSumatifScoreToMysql(
   );
 }
 
+export async function syncSumatifScoreToFirestore(
+  firestoreDb: Firestore,
+  params: SyncSumatifScoreParams
+): Promise<{
+  ok: boolean;
+  id: string;
+  targetKind: 'sumatif' | 'praktikum';
+  updatedCount: number;
+  item: NilaiSumatifItem;
+}> {
+  const ta = String(params.tahunPelajaran || '').trim();
+  const sem = (params.semester === 'Genap' ? 'Genap' : 'Ganjil') as SemesterType;
+  const kelas = String(params.kelas || '').trim();
+  const tpId = String(params.tpId || '').trim();
+  const fallbackTpKode = String(params.tpKode || '').trim();
+  const overwriteMode =
+    params.overwriteMode === 'latest' || params.overwriteMode === 'fill_empty'
+      ? params.overwriteMode
+      : 'highest';
+  const validEntries = (params.entries || [])
+    .map((e) => ({
+      studentId: String(e?.studentId || '').trim(),
+      score: Math.round(Math.max(0, Math.min(100, Number(e?.score)))),
+    }))
+    .filter((e) => e.studentId !== '' && Number.isFinite(e.score));
+
+  if (!kelas || (!tpId && !fallbackTpKode) || validEntries.length === 0) {
+    throw new Error('Parameter kelas, TP, dan nilai siswa wajib diisi.');
+  }
+
+  let tpRow: (TujuanPembelajaranItem & { id: string }) | null = null;
+  if (tpId) {
+    const tpSnap = await getDoc(doc(firestoreDb, 'tujuan_pembelajaran', tpId));
+    if (tpSnap.exists()) {
+      tpRow = { id: tpSnap.id, ...(tpSnap.data() as any) };
+    }
+  }
+  if (!tpRow && fallbackTpKode) {
+    const qTp = query(
+      collection(firestoreDb, 'tujuan_pembelajaran'),
+      where('kodeTp', '==', fallbackTpKode)
+    );
+    const tpQuerySnap = await getDocs(qTp);
+    const matched = tpQuerySnap.docs.find((d) => {
+      const data = d.data() as any;
+      return !ta || !data?.tahunPelajaran || data.tahunPelajaran === ta;
+    });
+    if (matched) {
+      tpRow = { id: matched.id, ...(matched.data() as any) };
+    }
+  }
+
+  const canonicalTpId = String(tpRow?.id || tpId).trim();
+  const resolvedTpKode = String(tpRow?.kodeTp || fallbackTpKode || '').trim();
+  const tpIsSumatif = Boolean(tpRow?.isSumatif);
+  const tpIsPraktikum = Boolean(tpRow?.isPraktikum);
+
+  let effectiveKind: 'sumatif' | 'praktikum' | undefined = params.targetKind;
+  if (tpIsSumatif && !tpIsPraktikum) {
+    effectiveKind = 'sumatif';
+  } else if (tpIsPraktikum && !tpIsSumatif) {
+    effectiveKind = 'praktikum';
+  } else if (tpIsSumatif && tpIsPraktikum) {
+    if (effectiveKind !== 'sumatif' && effectiveKind !== 'praktikum') {
+      throw new Error(
+        'TP memiliki penilaian Sumatif & Praktikum. Pilih terlebih dahulu tujuan Sumatif atau Praktikum pada paket soal.'
+      );
+    }
+  } else if (!effectiveKind) {
+    effectiveKind = 'sumatif';
+  }
+
+  const desiredJenis: NilaiSumatifItem['jenis'] =
+    effectiveKind === 'praktikum' ? 'Praktik' : 'Sumatif Lingkup Materi';
+  const autoPrefix = effectiveKind === 'praktikum' ? 'auto_praktik__' : 'auto_sumatif__';
+  const autoId = `${autoPrefix}${slugifyTermPart(ta)}__${sem}__${slugifyTermPart(kelas)}__${slugifyTermPart(canonicalTpId || resolvedTpKode)}`;
+
+  const qSum = query(
+    collection(firestoreDb, 'nilai_sumatif'),
+    where('tahunPelajaran', '==', ta),
+    where('semester', '==', sem)
+  );
+  const sumSnap = await getDocs(qSum);
+  const matchingDocs = sumSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as any) } as NilaiSumatifItem))
+    .filter((item) => {
+      if ((item.kelas || '').trim().toLowerCase() !== kelas.toLowerCase()) return false;
+      if (
+        item.jenis === 'Sumatif Tengah Semester' ||
+        item.jenis === 'Sumatif Akhir Semester'
+      ) {
+        return false;
+      }
+      const matchesKind =
+        effectiveKind === 'praktikum' ? item.jenis === 'Praktik' : item.jenis !== 'Praktik';
+      if (!matchesKind) return false;
+      const itemTpId = String(item.tpId || '').trim();
+      const itemTpKode = String(item.tpKode || '').trim().toUpperCase();
+      return (
+        (itemTpId !== '' && (itemTpId === canonicalTpId || itemTpId === tpId)) ||
+        (resolvedTpKode !== '' && itemTpKode === resolvedTpKode.toUpperCase())
+      );
+    });
+
+  const preferredExisting =
+    matchingDocs.find((d) => d.id === autoId) || matchingDocs[0] || null;
+  const targetId = preferredExisting?.id || autoId;
+  const targetRef = doc(firestoreDb, 'nilai_sumatif', targetId);
+
+  let updatedCount = 0;
+  let savedItem: NilaiSumatifItem | null = null;
+  const nowIso = new Date().toISOString();
+
+  await runTransaction(firestoreDb, async (tx) => {
+    const snap = await tx.get(targetRef);
+    const existing = snap.exists() ? ({ id: snap.id, ...(snap.data() as any) } as NilaiSumatifItem) : null;
+    const mergedScores: Record<string, number> = {
+      ...(existing?.scores && typeof existing.scores === 'object' ? existing.scores : {}),
+    };
+    let txUpdated = 0;
+    for (const entry of validEntries) {
+      const prevRaw = mergedScores[entry.studentId];
+      const hasPrev = prevRaw !== undefined && prevRaw !== null && String(prevRaw) !== '';
+      const prevNum = hasPrev ? Number(prevRaw) : NaN;
+      if (overwriteMode === 'fill_empty' && hasPrev && !Number.isNaN(prevNum)) {
+        continue;
+      }
+      if (overwriteMode === 'highest' && hasPrev && !Number.isNaN(prevNum)) {
+        const nextVal = Math.max(prevNum, entry.score);
+        if (nextVal !== prevNum) {
+          mergedScores[entry.studentId] = nextVal;
+          txUpdated++;
+        }
+      } else {
+        if (!hasPrev || Number.isNaN(prevNum) || prevNum !== entry.score) {
+          txUpdated++;
+        }
+        mergedScores[entry.studentId] = entry.score;
+      }
+    }
+
+    const payload: NilaiSumatifItem = {
+      id: targetId,
+      tahunPelajaran: ta,
+      semester: sem,
+      kelas: existing?.kelas || kelas,
+      judul:
+        existing?.judul || resolvedTpKode || String(params.soalSetTitle || '').trim() || 'Sumatif',
+      jenis: existing?.jenis || desiredJenis,
+      tanggal: existing?.tanggal || getTodayIsoDate(),
+      tpId: existing?.tpId || canonicalTpId,
+      tpKode: existing?.tpKode || resolvedTpKode,
+      bobot: Number(existing?.bobot || 1) || 1,
+      scores: mergedScores,
+      notes: existing?.notes || {},
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    tx.set(targetRef, payload, { merge: true });
+    updatedCount = txUpdated;
+    savedItem = payload;
+  });
+
+  return {
+    ok: true,
+    id: targetId,
+    targetKind: effectiveKind,
+    updatedCount,
+    item: savedItem!,
+  };
+}
+
 export interface SyncAsesmenHarianScoreParams {
   tahunPelajaran: string;
   semester: string;
@@ -256,7 +442,7 @@ export interface SyncAsesmenHarianScoreParams {
   tpId?: string;
   tpKode?: string;
   overwriteMode?: 'highest' | 'latest' | 'fill_empty';
-  entries: Array<{ studentId: string; studentNis?: string; score: number }>;
+  entries: Array<{ studentId: string; studentNis?: string; studentName?: string; score: number }>;
 }
 
 export async function syncAsesmenHarianScoreToMysql(
@@ -278,6 +464,169 @@ export async function syncAsesmenHarianScoreToMysql(
     },
     token || undefined
   );
+}
+
+export async function syncAsesmenHarianScoreToFirestore(
+  firestoreDb: Firestore,
+  params: SyncAsesmenHarianScoreParams
+): Promise<{
+  ok: boolean;
+  id: string;
+  agendaId: string;
+  updatedCount: number;
+  skippedAbsentCount: number;
+  item: NilaiAsesmenHarianItem;
+}> {
+  const agendaId = String(params.agendaId || '').trim();
+  if (!agendaId) {
+    throw new Error('Parameter agendaId wajib diisi.');
+  }
+  const validEntries = (params.entries || [])
+    .map((e) => ({
+      studentId: String(e?.studentId || '').trim(),
+      score: Math.round(Math.max(0, Math.min(100, Number(e?.score)))),
+    }))
+    .filter((e) => e.studentId !== '' && Number.isFinite(e.score));
+  if (validEntries.length === 0) {
+    throw new Error('Data nilai siswa wajib diisi.');
+  }
+
+  const overwriteMode =
+    params.overwriteMode === 'latest' || params.overwriteMode === 'fill_empty'
+      ? params.overwriteMode
+      : 'highest';
+
+  const agSnap = await getDoc(doc(firestoreDb, 'agenda_harian', agendaId));
+  const agData = agSnap.exists() ? ({ id: agSnap.id, ...(agSnap.data() as any) } as AgendaHarianItem) : null;
+
+  const effectiveTa = String(agData?.tahunPelajaran || params.tahunPelajaran || '').trim();
+  const effectiveSem = ((agData?.semester || params.semester) === 'Genap'
+    ? 'Genap'
+    : 'Ganjil') as SemesterType;
+  const kelas = String(agData?.kelas || params.kelas || '').trim();
+  const tanggal = String(agData?.tanggal || params.tanggal || getTodayIsoDate()).trim();
+  const materi = String(agData?.materi || params.materi || 'Asesmen Harian').trim();
+  const tpId = String(agData?.tpId || params.tpId || '').trim();
+  const tpKode = String(agData?.tpKode || params.tpKode || '').trim();
+
+  const attendanceMode = String(agData?.attendanceMode || '').trim();
+  const isAttendanceExempt =
+    attendanceMode === 'no_attendance' || attendanceMode === 'all_present';
+  const absentSet = new Set<string>();
+  if (!isAttendanceExempt) {
+    const absByAg = await getDocs(
+      query(collection(firestoreDb, 'absensi_siswa'), where('agendaId', '==', agendaId))
+    );
+    if (!absByAg.empty) {
+      absByAg.docs.forEach((d) => {
+        const entries = (d.data() as any)?.entries || {};
+        Object.entries(entries).forEach(([sid, val]: [string, any]) => {
+          const st = String(val?.status || '').trim();
+          if (st === 'S' || st === 'I' || st === 'A') absentSet.add(sid);
+        });
+      });
+    } else if (kelas && tanggal) {
+      const absSameDay = await getDocs(
+        query(
+          collection(firestoreDb, 'absensi_siswa'),
+          where('tahunPelajaran', '==', effectiveTa),
+          where('semester', '==', effectiveSem)
+        )
+      );
+      absSameDay.docs.forEach((d) => {
+        const data = d.data() as any;
+        if (
+          (data?.kelas || '').trim().toLowerCase() !== kelas.toLowerCase() ||
+          data?.tanggal !== tanggal
+        ) {
+          return;
+        }
+        const entries = data?.entries || {};
+        Object.entries(entries).forEach(([sid, val]: [string, any]) => {
+          const st = String(val?.status || '').trim();
+          if (st === 'S' || st === 'I' || st === 'A') absentSet.add(sid);
+        });
+      });
+    }
+  }
+
+  const existingAhSnap = await getDocs(
+    query(collection(firestoreDb, 'nilai_asesmen_harian'), where('agendaId', '==', agendaId))
+  );
+  const targetId = !existingAhSnap.empty ? existingAhSnap.docs[0].id : agendaId;
+  const targetRef = doc(firestoreDb, 'nilai_asesmen_harian', targetId);
+
+  let updatedCount = 0;
+  let skippedAbsentCount = 0;
+  let savedItem: NilaiAsesmenHarianItem | null = null;
+  const nowIso = new Date().toISOString();
+
+  await runTransaction(firestoreDb, async (tx) => {
+    const snap = await tx.get(targetRef);
+    const existing = snap.exists()
+      ? ({ id: snap.id, ...(snap.data() as any) } as NilaiAsesmenHarianItem)
+      : null;
+    const mergedScores: Record<string, number> = {
+      ...(existing?.scores && typeof existing.scores === 'object' ? existing.scores : {}),
+    };
+    let txUpdated = 0;
+    let txSkipped = 0;
+
+    for (const entry of validEntries) {
+      if (absentSet.has(entry.studentId)) {
+        txSkipped++;
+        continue;
+      }
+      const prevRaw = mergedScores[entry.studentId];
+      const hasPrev = prevRaw !== undefined && prevRaw !== null && String(prevRaw) !== '';
+      const prevNum = hasPrev ? Number(prevRaw) : NaN;
+      if (overwriteMode === 'fill_empty' && hasPrev && !Number.isNaN(prevNum)) {
+        continue;
+      }
+      if (overwriteMode === 'highest' && hasPrev && !Number.isNaN(prevNum)) {
+        const nextVal = Math.max(prevNum, entry.score);
+        if (nextVal !== prevNum) {
+          mergedScores[entry.studentId] = nextVal;
+          txUpdated++;
+        }
+      } else {
+        if (!hasPrev || Number.isNaN(prevNum) || prevNum !== entry.score) {
+          txUpdated++;
+        }
+        mergedScores[entry.studentId] = entry.score;
+      }
+    }
+
+    const payload: NilaiAsesmenHarianItem = {
+      id: targetId,
+      agendaId,
+      tahunPelajaran: effectiveTa,
+      semester: effectiveSem,
+      kelas: existing?.kelas || kelas,
+      tanggal: existing?.tanggal || tanggal,
+      materi: existing?.materi || materi,
+      tpId: existing?.tpId || tpId,
+      tpKode: existing?.tpKode || tpKode,
+      scores: mergedScores,
+      notes: existing?.notes || {},
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    tx.set(targetRef, payload, { merge: true });
+    updatedCount = txUpdated;
+    skippedAbsentCount = txSkipped;
+    savedItem = payload;
+  });
+
+  return {
+    ok: true,
+    id: targetId,
+    agendaId,
+    updatedCount,
+    skippedAbsentCount,
+    item: savedItem!,
+  };
 }
 
 export async function countFirestoreAdministrasiDocs(

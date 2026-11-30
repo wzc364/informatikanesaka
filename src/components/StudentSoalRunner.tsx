@@ -36,7 +36,9 @@ import {
   TujuanPembelajaranItem,
 } from '../administrasiTypes';
 import {
+  syncAsesmenHarianScoreToFirestore,
   syncAsesmenHarianScoreToMysql,
+  syncSumatifScoreToFirestore,
   syncSumatifScoreToMysql,
 } from '../administrasiApi';
 import {
@@ -99,7 +101,7 @@ export default function StudentSoalRunner({
   tpList,
   asesmenHarianSoalLinks,
   agendaList,
-  administrasiConnected: _administrasiConnected = false,
+  administrasiConnected = false,
   onSumatifSynced,
   onExit,
   onFirestoreError,
@@ -334,7 +336,7 @@ export default function StudentSoalRunner({
     let syncedTpKode: string | undefined;
     let syncedKind: SumatifTargetKind | undefined;
     const syncedAsesmenMateriList: string[] = [];
-    let anyMysqlSynced = false;
+    let anyScoreSynced = false;
 
     if (!isAdminPreview && currentStudent) {
       try {
@@ -380,42 +382,58 @@ export default function StudentSoalRunner({
       const isSumatifSet =
         soalSetTpLink?.soalType === 'sumatif' || soalSet.soalType === 'sumatif';
       const linkedTpId = (soalSetTpLink?.tpId || '').trim();
+      const linkedTpKode = (soalSetTpLink?.tpKode || '').trim();
       const studentKelas = String(currentStudent.student_management?.kelas || currentStudent.kelas || '').trim();
 
-      if (isSumatifSet && linkedTpId && studentKelas) {
-        const matchedTp =
-          tpList?.find((t) => t.id === linkedTpId) ||
-          ({
-            id: linkedTpId,
-            kodeTp: soalSetTpLink?.tpKode || '',
-            isSumatif: true,
-            isPraktikum: false,
-          } as const);
-        const target = resolveSumatifTargetForTp(matchedTp, soalSetTpLink?.sumatifTargetKind);
-        if (target.resolvedKind) {
+      if (isSumatifSet && (linkedTpId || linkedTpKode) && studentKelas) {
+        const foundTp = tpList?.find(
+          (t) =>
+            (linkedTpId && t.id === linkedTpId) ||
+            (linkedTpKode && t.kodeTp?.trim().toUpperCase() === linkedTpKode.toUpperCase())
+        );
+
+        let canSyncSumatif = true;
+        let resolvedTpId = foundTp?.id || linkedTpId;
+        let resolvedTpKode = foundTp?.kodeTp || linkedTpKode;
+        let resolvedTargetKind: SumatifTargetKind | undefined = soalSetTpLink?.sumatifTargetKind;
+
+        if (foundTp) {
+          const target = resolveSumatifTargetForTp(foundTp, soalSetTpLink?.sumatifTargetKind);
+          if (target.requiresChoice || !target.resolvedKind) {
+            canSyncSumatif = false;
+          } else {
+            resolvedTargetKind = target.resolvedKind;
+            resolvedTpKode = target.tpKode || resolvedTpKode;
+          }
+        }
+
+        if (canSyncSumatif) {
           const sumatifPayload = {
             tahunPelajaran: activeTahunPelajaran,
             semester: activeSemester,
             kelas: studentKelas,
-            tpId: linkedTpId,
-            tpKode: target.tpKode || soalSetTpLink?.tpKode || '',
-            targetKind: target.resolvedKind,
+            tpId: resolvedTpId,
+            tpKode: resolvedTpKode,
+            ...(resolvedTargetKind ? { targetKind: resolvedTargetKind } : {}),
             soalSetTitle: soalSet.title,
             overwriteMode: 'highest' as const,
             entries: [
               {
                 studentId: currentStudent.id,
                 studentNis: currentStudent.nis || '',
+                studentName: currentStudent.nama || '',
                 score,
               },
             ],
           };
           for (let attempt = 0; attempt < 2; attempt++) {
             try {
-              const syncRes = await syncSumatifScoreToMysql(sumatifPayload);
-              syncedTpKode = target.tpKode || soalSetTpLink?.tpKode || '';
-              syncedKind = syncRes?.targetKind || target.resolvedKind;
-              anyMysqlSynced = true;
+              const syncRes = administrasiConnected
+                ? await syncSumatifScoreToMysql(sumatifPayload)
+                : await syncSumatifScoreToFirestore(db, sumatifPayload);
+              syncedTpKode = resolvedTpKode;
+              syncedKind = syncRes?.targetKind || resolvedTargetKind;
+              anyScoreSynced = true;
               break;
             } catch (syncErr) {
               if (attempt === 0) {
@@ -455,17 +473,20 @@ export default function StudentSoalRunner({
             {
               studentId: currentStudent.id,
               studentNis: currentStudent.nis || '',
+              studentName: currentStudent.nama || '',
               score,
             },
           ],
         };
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            const ahRes = await syncAsesmenHarianScoreToMysql(ahPayload);
+            const ahRes = administrasiConnected
+              ? await syncAsesmenHarianScoreToMysql(ahPayload)
+              : await syncAsesmenHarianScoreToFirestore(db, ahPayload);
             if (ahRes?.updatedCount > 0) {
               syncedAsesmenMateriList.push(matchedAgenda?.materi || link.setTitle || soalSet.title);
             }
-            anyMysqlSynced = true;
+            anyScoreSynced = true;
             break;
           } catch (ahErr) {
             if (attempt === 0) {
@@ -477,7 +498,7 @@ export default function StudentSoalRunner({
         }
       }
 
-      if (anyMysqlSynced) {
+      if (anyScoreSynced) {
         onSumatifSynced?.();
       }
     }

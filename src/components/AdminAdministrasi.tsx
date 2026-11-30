@@ -122,6 +122,7 @@ interface AdminAdministrasiProps {
   administrasiDbStatus?: AdministrasiDbStatus;
   mysqlAdministrasiData?: AdministrasiMysqlBundle;
   soalAdminToken?: string | null;
+  pendingAutoSyncCount?: number;
   onRefreshAdministrasi?: () => Promise<any>;
   onRequireMysqlAuth?: () => void;
   onFirestoreError?: (
@@ -173,6 +174,7 @@ export default function AdminAdministrasi({
   administrasiDbStatus,
   mysqlAdministrasiData,
   soalAdminToken,
+  pendingAutoSyncCount = 0,
   onRefreshAdministrasi,
   onRequireMysqlAuth,
   onFirestoreError,
@@ -2177,8 +2179,11 @@ export default function AdminAdministrasi({
     s.jenis === 'Sumatif Akhir Semester' || s.jenis === 'Sumatif Tengah Semester';
 
   const classSumatifList = useMemo(() => {
+    const targetClsNorm = (nilaiClass || '').trim().toLowerCase();
     const saved = sumatifList.filter(
-      (s) => (!nilaiClass || s.kelas === nilaiClass) && !isSumatifAkhirItem(s)
+      (s) =>
+        (!targetClsNorm || (s.kelas || '').trim().toLowerCase() === targetClsNorm) &&
+        !isSumatifAkhirItem(s)
     );
     if (!nilaiClass) return saved;
 
@@ -2255,8 +2260,11 @@ export default function AdminAdministrasi({
   }, [sumatifList, nilaiClass, tpList, activeTahunPelajaran, activeSemester]);
 
   const classSumatifAkhirList = useMemo(() => {
+    const targetClsNorm = (nilaiClass || '').trim().toLowerCase();
     const saved = sumatifList.filter(
-      (s) => (!nilaiClass || s.kelas === nilaiClass) && isSumatifAkhirItem(s)
+      (s) =>
+        (!targetClsNorm || (s.kelas || '').trim().toLowerCase() === targetClsNorm) &&
+        isSumatifAkhirItem(s)
     );
     if (!nilaiClass) return saved;
     if (saved.length > 0) return saved;
@@ -2289,7 +2297,7 @@ export default function AdminAdministrasi({
     [...classSumatifList, ...classSumatifAkhirList].forEach((sum) => {
       const colDraft: Record<string, string> = {};
       nilaiClassStudents.forEach((s) => {
-        const val = sum.scores?.[s.id];
+        const val = sum.scores?.[s.id] ?? (s.nis ? sum.scores?.[s.nis] : undefined);
         colDraft[s.id] = val !== undefined && val !== null ? String(val) : '';
       });
       next[sum.id] = colDraft;
@@ -2561,10 +2569,11 @@ export default function AdminAdministrasi({
   // ============================================================================
   const classAsesmenHarianAgendas = useMemo(() => {
     if (!nilaiClass) return [];
+    const targetClsNorm = nilaiClass.trim().toLowerCase();
     return agendaList
       .filter(
         (a) =>
-          a.kelas === nilaiClass &&
+          (a.kelas || '').trim().toLowerCase() === targetClsNorm &&
           (a.jenisKegiatan || '').trim().toLowerCase() === 'kbm dan asesmen harian'
       )
       .slice()
@@ -2622,7 +2631,7 @@ export default function AdminAdministrasi({
         asesmenHarianList.find((a) => a.agendaId === ag.id || a.id === ag.id) || null;
       const colDraft: Record<string, string> = {};
       nilaiClassStudents.forEach((s) => {
-        const val = saved?.scores?.[s.id];
+        const val = saved?.scores?.[s.id] ?? (s.nis ? saved?.scores?.[s.nis] : undefined);
         colDraft[s.id] = val !== undefined && val !== null ? String(val) : '';
       });
       next[ag.id] = colDraft;
@@ -5993,6 +6002,29 @@ export default function AdminAdministrasi({
               </select>
             </div>
           </div>
+
+          {useMysql && !soalAdminToken && pendingAutoSyncCount > 0 && onRequireMysqlAuth && (
+            <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <Lock size={17} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-xs text-amber-900 dark:text-amber-200 space-y-0.5">
+                  <p className="font-black">
+                    {pendingAutoSyncCount} kelompok nilai Sumatif / Asesmen Harian siap disinkronkan otomatis
+                  </p>
+                  <p className="font-medium">
+                    Verifikasi passcode admin MySQL agar nilai soal siswa yang belum masuk langsung tercatat ke tabel nilai.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onRequireMysqlAuth}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black shrink-0 self-start sm:self-center cursor-pointer"
+              >
+                Verifikasi &amp; Sinkronkan
+              </button>
+            </div>
+          )}
 
           {/* 5A. NILAI SUMATIF & PRAKTIKUM (1 TABEL GABUNGAN) */}
           {nilaiSubTab === 'sumatif' && (

@@ -1725,6 +1725,7 @@ try {
                         if ($totalStu > 0) {
                             $sidCheck = trim((string)($entries[0]['studentId'] ?? ''));
                             $nisCheck = trim((string)($entries[0]['studentNis'] ?? ''));
+                            $nameCheck = trim((string)($entries[0]['studentName'] ?? ''));
                             if ($nisCheck !== '') {
                                 $qStu = $pdo->prepare("SELECT id, kelas FROM students WHERE id = ? OR (nis <> '' AND nis = ?) LIMIT 1");
                                 $qStu->execute([$sidCheck, $nisCheck]);
@@ -1733,6 +1734,16 @@ try {
                                 $qStu->execute([$sidCheck]);
                             }
                             $stuRow = $qStu->fetch();
+                            if (!$stuRow && $nameCheck !== '') {
+                                if ($kelas !== '') {
+                                    $qStuName = $pdo->prepare('SELECT id, kelas FROM students WHERE LOWER(TRIM(nama)) = LOWER(TRIM(?)) AND LOWER(TRIM(kelas)) = LOWER(TRIM(?)) LIMIT 1');
+                                    $qStuName->execute([$nameCheck, $kelas]);
+                                } else {
+                                    $qStuName = $pdo->prepare('SELECT id, kelas FROM students WHERE LOWER(TRIM(nama)) = LOWER(TRIM(?)) LIMIT 1');
+                                    $qStuName->execute([$nameCheck]);
+                                }
+                                $stuRow = $qStuName->fetch();
+                            }
                             if (!$stuRow) {
                                 $pdo->rollBack();
                                 http_response_code(404);
@@ -1756,7 +1767,7 @@ try {
                 $autoPrefix = $effectiveKind === 'praktikum' ? 'auto_praktik__' : 'auto_sumatif__';
                 $autoId = $autoPrefix . $slugPart($ta) . '__' . $sem . '__' . $slugPart($kelas) . '__' . $slugPart($canonicalTpId);
 
-                $qSum = $pdo->prepare('SELECT * FROM nilai_sumatif WHERE tahun_pelajaran = ? AND semester = ? AND kelas = ? FOR UPDATE');
+                $qSum = $pdo->prepare('SELECT * FROM nilai_sumatif WHERE tahun_pelajaran = ? AND semester = ? AND LOWER(TRIM(kelas)) = LOWER(TRIM(?)) FOR UPDATE');
                 $qSum->execute([$ta, $sem, $kelas]);
                 $sumRows = $qSum->fetchAll();
 
@@ -1900,6 +1911,7 @@ try {
                         if ($totalStu > 0) {
                             $sidCheck = trim((string)($entries[0]['studentId'] ?? ''));
                             $nisCheck = trim((string)($entries[0]['studentNis'] ?? ''));
+                            $nameCheck = trim((string)($entries[0]['studentName'] ?? ''));
                             if ($nisCheck !== '') {
                                 $qStu = $pdo->prepare("SELECT id, kelas FROM students WHERE id = ? OR (nis <> '' AND nis = ?) LIMIT 1");
                                 $qStu->execute([$sidCheck, $nisCheck]);
@@ -1908,6 +1920,16 @@ try {
                                 $qStu->execute([$sidCheck]);
                             }
                             $stuRow = $qStu->fetch();
+                            if (!$stuRow && $nameCheck !== '') {
+                                if ($kelas !== '') {
+                                    $qStuName = $pdo->prepare('SELECT id, kelas FROM students WHERE LOWER(TRIM(nama)) = LOWER(TRIM(?)) AND LOWER(TRIM(kelas)) = LOWER(TRIM(?)) LIMIT 1');
+                                    $qStuName->execute([$nameCheck, $kelas]);
+                                } else {
+                                    $qStuName = $pdo->prepare('SELECT id, kelas FROM students WHERE LOWER(TRIM(nama)) = LOWER(TRIM(?)) LIMIT 1');
+                                    $qStuName->execute([$nameCheck]);
+                                }
+                                $stuRow = $qStuName->fetch();
+                            }
                             if (!$stuRow) {
                                 $pdo->rollBack();
                                 http_response_code(404);

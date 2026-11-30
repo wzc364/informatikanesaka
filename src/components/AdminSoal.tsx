@@ -48,7 +48,10 @@ import {
   SemesterType,
   TujuanPembelajaranItem,
 } from '../administrasiTypes';
-import { syncSumatifScoreToMysql } from '../administrasiApi';
+import {
+  syncSumatifScoreToFirestore,
+  syncSumatifScoreToMysql,
+} from '../administrasiApi';
 import { QuestionAnalysisResult } from '../questionAnalysisTypes';
 import { SoalOption, SoalQuestion, SoalSet, SoalSetType } from '../types';
 import { db } from '../firebase';
@@ -76,6 +79,8 @@ interface AdminSoalProps {
   mysqlTpList?: TujuanPembelajaranItem[];
   administrasiConnected?: boolean;
   mysqlSumatifList?: NilaiSumatifItem[];
+  pendingAutoSyncCount?: number;
+  onRequireMysqlAuth?: () => void;
   onRefreshAdministrasi?: () => Promise<any>;
   onPreviewSet: (set: SoalSet) => void;
   onFirestoreError?: (error: unknown, op: 'create' | 'update' | 'delete' | 'list' | 'get' | 'write', path: string) => void;
@@ -324,6 +329,8 @@ export default function AdminSoal({
   mysqlTpList,
   administrasiConnected = false,
   mysqlSumatifList = [],
+  pendingAutoSyncCount = 0,
+  onRequireMysqlAuth,
   onRefreshAdministrasi,
   onPreviewSet,
   onFirestoreError,
@@ -456,7 +463,7 @@ export default function AdminSoal({
           existing?.tpId === matchedTp.id ? existing.sumatifTargetKind : undefined;
       } else {
         resolvedTargetKind =
-          existing?.tpId === matchedTp.id ? existing.sumatifTargetKind : undefined;
+          existing?.tpId === matchedTp.id ? (existing.sumatifTargetKind || 'sumatif') : 'sumatif';
       }
     }
 
@@ -581,24 +588,49 @@ export default function AdminSoal({
       return;
     }
 
-    if (!administrasiConnected) {
-      showToast('Database MySQL Administrasi belum terhubung.');
-      return;
-    }
+    if (administrasiConnected && !ensureAuthBeforeWrite()) return;
 
-    if (!ensureAuthBeforeWrite()) return;
+    const studentById = new Map(students.map((s) => [s.id, s]));
+    const studentByNis = new Map<string, (typeof students)[number]>();
+    const studentByName = new Map<string, (typeof students)[number]>();
+    students.forEach((s) => {
+      const nis = String(s.nis || '').trim();
+      if (nis) studentByNis.set(nis, s);
+      const nm = String(s.nama || '').trim().toLowerCase();
+      const kl = String(s.kelas || '').trim().toLowerCase();
+      if (nm) {
+        if (kl) studentByName.set(`${nm}|${kl}`, s);
+        if (!studentByName.has(nm)) studentByName.set(nm, s);
+      }
+    });
 
-    const studentMap = new Map(students.map((s) => [s.id, s]));
-    const byKelas = new Map<string, Map<string, number>>();
+    const byKelas = new Map<
+      string,
+      Map<string, { score: number; nis: string; name: string }>
+    >();
     setAssessments.forEach((a) => {
-      const stu = studentMap.get(a.studentId);
-      const kelas = String(a.studentKelas || stu?.kelas || '').trim();
-      if (!kelas) return;
+      const rawName = String(a.studentName || '').trim().toLowerCase();
+      const rawKelas = String(a.studentKelas || '').trim().toLowerCase();
+      const stu =
+        (a.studentId && studentById.get(a.studentId)) ||
+        (a.studentNis && studentByNis.get(String(a.studentNis).trim())) ||
+        (rawName && rawKelas && studentByName.get(`${rawName}|${rawKelas}`)) ||
+        (rawName && studentByName.get(rawName)) ||
+        null;
+      const canonicalSid = String(stu?.id || a.studentId || '').trim();
+      const kelas = String(stu?.kelas || a.studentKelas || '').trim();
+      if (!canonicalSid || !kelas) return;
       const scoreNum = Math.round(Math.max(0, Math.min(100, Number(a.score) || 0)));
       if (!byKelas.has(kelas)) byKelas.set(kelas, new Map());
       const clsMap = byKelas.get(kelas)!;
-      const prev = clsMap.get(a.studentId);
-      clsMap.set(a.studentId, prev !== undefined ? Math.max(prev, scoreNum) : scoreNum);
+      const prev = clsMap.get(canonicalSid);
+      if (!prev || scoreNum > prev.score) {
+        clsMap.set(canonicalSid, {
+          score: scoreNum,
+          nis: String(stu?.nis || a.studentNis || '').trim(),
+          name: String(stu?.nama || a.studentName || '').trim(),
+        });
+      }
     });
 
     if (byKelas.size === 0) {
@@ -611,34 +643,40 @@ export default function AdminSoal({
     try {
       let syncedStudents = 0;
       for (const [kelas, clsMap] of byKelas.entries()) {
-        const entries = Array.from(clsMap.entries()).map(([studentId, score]) => ({
+        const entries = Array.from(clsMap.entries()).map(([studentId, val]) => ({
           studentId,
-          score,
+          studentNis: val.nis,
+          studentName: val.name,
+          score: val.score,
         }));
         syncedStudents += entries.length;
-        await syncSumatifScoreToMysql(
-          {
-            tahunPelajaran: activeTahunPelajaran,
-            semester: activeSemester,
-            kelas,
-            tpId: tp.id,
-            tpKode: tp.kodeTp,
-            targetKind: resolved.resolvedKind,
-            soalSetTitle: set.title,
-            overwriteMode: 'highest',
-            entries,
-          },
-          soalAdminToken
-        );
+        const payload = {
+          tahunPelajaran: activeTahunPelajaran,
+          semester: activeSemester,
+          kelas,
+          tpId: tp.id,
+          tpKode: tp.kodeTp,
+          targetKind: resolved.resolvedKind,
+          soalSetTitle: set.title,
+          overwriteMode: 'highest' as const,
+          entries,
+        };
+        if (administrasiConnected) {
+          await syncSumatifScoreToMysql(payload, soalAdminToken);
+        } else {
+          await syncSumatifScoreToFirestore(db, payload);
+        }
       }
-      await onRefreshAdministrasi?.();
+      if (administrasiConnected) {
+        await onRefreshAdministrasi?.();
+      }
       showToast(
         `Berhasil mengirim nilai ${syncedStudents} siswa ke ${
           resolved.resolvedKind === 'praktikum' ? 'Praktikum TP' : 'Sumatif TP'
         } (${tp.kodeTp}).`
       );
     } catch (err: any) {
-      setSoalActionError(err?.message || 'Gagal menyinkronkan nilai Soal Sumatif ke MySQL.');
+      setSoalActionError(err?.message || 'Gagal menyinkronkan nilai Soal Sumatif.');
     } finally {
       setSyncingSumatifSetId(null);
     }
@@ -646,15 +684,28 @@ export default function AdminSoal({
 
   const saveSetTpLink = async (setId: string, tpId: string) => {
     const existing = setTpLinks[setId];
-    const existingType = existing?.soalType || 'biasa';
+    const targetSet = soalSets.find((s) => s.id === setId);
+    const existingType = targetSet ? getSetSoalType(targetSet) : (existing?.soalType || 'biasa');
     const nextLink = await saveSetConfigLink(setId, tpId, existingType);
-    if (existingType === 'sumatif' && nextLink?.tpId && nextLink?.sumatifTargetKind) {
-      const targetSet = soalSets.find((s) => s.id === setId);
-      if (targetSet && getAssessmentsForSet(setId).length > 0 && soalAdminToken) {
-        await syncSoalSetScoresToSumatif(targetSet, {
-          explicitKind: nextLink.sumatifTargetKind,
-          silentIfEmpty: true,
-        });
+    if (existingType === 'sumatif' && nextLink?.tpId && targetSet) {
+      const matchedTp =
+        tpList.find((t) => t.id === nextLink.tpId) ||
+        allTp.find((t) => t.id === nextLink.tpId) ||
+        null;
+      if (matchedTp) {
+        const resolved = resolveSumatifTargetForTp(matchedTp, nextLink.sumatifTargetKind);
+        if (resolved.requiresChoice) {
+          setSumatifChoiceModal({ set: targetSet, tp: matchedTp });
+        } else if (
+          resolved.resolvedKind &&
+          getAssessmentsForSet(setId).length > 0 &&
+          (!administrasiConnected || soalAdminToken)
+        ) {
+          await syncSoalSetScoresToSumatif(targetSet, {
+            explicitKind: resolved.resolvedKind,
+            silentIfEmpty: true,
+          });
+        }
       }
     }
   };
@@ -670,7 +721,7 @@ export default function AdminSoal({
       sumatifTargetKind: kind,
     });
     const hasCompleted = getAssessmentsForSet(set.id).length > 0;
-    if (hasCompleted && soalAdminToken) {
+    if (hasCompleted && (!administrasiConnected || soalAdminToken)) {
       await syncSoalSetScoresToSumatif(set, { explicitKind: kind });
     } else {
       showToast(
@@ -2218,12 +2269,16 @@ export default function AdminSoal({
             <Lock size={17} className="text-brand shrink-0" />
             <div className="text-xs">
               <p className="font-black text-slate-800 dark:text-slate-100">
-                {!authStatus.hasEnvPasscode && !authStatus.hasClaimedPasscode
+                {pendingAutoSyncCount > 0
+                  ? `${pendingAutoSyncCount} kelompok nilai Sumatif/Asesmen Harian menunggu sinkronisasi otomatis ke MySQL`
+                  : !authStatus.hasEnvPasscode && !authStatus.hasClaimedPasscode
                   ? 'Buat Passcode Admin Kelola Soal (Pertama Kali)'
                   : 'Verifikasi Passcode Admin untuk Edit / Simpan ke MySQL'}
               </p>
               <p className="text-slate-600 dark:text-slate-400 font-medium">
-                {!authStatus.hasEnvPasscode && !authStatus.hasClaimedPasscode
+                {pendingAutoSyncCount > 0
+                  ? 'Buka kunci sesi admin agar nilai siswa yang sudah selesai otomatis masuk ke Input Nilai Administrasi.'
+                  : !authStatus.hasEnvPasscode && !authStatus.hasClaimedPasscode
                   ? 'Passcode ini melindungi perubahan data Kelola Soal di server MySQL.'
                   : 'Masukkan passcode admin agar dapat membuat, mengedit, atau menghapus soal.'}
               </p>
@@ -2232,13 +2287,19 @@ export default function AdminSoal({
           <button
             type="button"
             onClick={() => {
-              setAuthPasscodeError(null);
-              setIsAuthModalOpen(true);
+              if (onRequireMysqlAuth) {
+                onRequireMysqlAuth();
+              } else {
+                setAuthPasscodeError(null);
+                setIsAuthModalOpen(true);
+              }
             }}
             className="px-4 py-2 rounded-xl bg-brand hover:bg-brand-hover text-white text-xs font-black shrink-0 self-start sm:self-center cursor-pointer"
           >
             {!authStatus.hasEnvPasscode && !authStatus.hasClaimedPasscode
               ? 'Buat Passcode'
+              : pendingAutoSyncCount > 0
+              ? 'Verifikasi & Sinkronkan'
               : 'Buka Kunci Edit'}
           </button>
         </div>

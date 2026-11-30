@@ -737,14 +737,22 @@ function todayIsoDateServer() {
   return `${y}-${m}-${d}`;
 }
 
-async function resolveStudentCanonicalInConn(conn, studentId, studentNis) {
+async function resolveStudentCanonicalInConn(
+  conn,
+  studentId,
+  studentNis,
+  studentName = '',
+  studentKelas = ''
+) {
   const sid = String(studentId || '').trim();
   const nis = String(studentNis || '').trim();
+  const nm = String(studentName || '').trim();
+  const cls = String(studentKelas || '').trim();
   try {
     const [[cntRow]] = await conn.execute('SELECT COUNT(*) AS cnt FROM students');
     const totalStudents = Number(cntRow?.cnt || 0);
     if (totalStudents === 0) {
-      return { tablePopulated: false, found: true, id: sid, kelas: '' };
+      return { tablePopulated: false, found: true, id: sid, kelas: cls };
     }
     const [stuRows] =
       nis !== ''
@@ -761,10 +769,29 @@ async function resolveStudentCanonicalInConn(conn, studentId, studentNis) {
         kelas: String(stuRows[0].kelas || '').trim(),
       };
     }
-    return { tablePopulated: true, found: false, id: sid, kelas: '' };
+    if (nm !== '') {
+      const [nameRows] = cls
+        ? await conn.execute(
+            'SELECT id, kelas FROM students WHERE LOWER(TRIM(nama)) = LOWER(TRIM(?)) AND LOWER(TRIM(kelas)) = LOWER(TRIM(?)) LIMIT 1',
+            [nm, cls]
+          )
+        : await conn.execute(
+            'SELECT id, kelas FROM students WHERE LOWER(TRIM(nama)) = LOWER(TRIM(?)) LIMIT 1',
+            [nm]
+          );
+      if (Array.isArray(nameRows) && nameRows[0]) {
+        return {
+          tablePopulated: true,
+          found: true,
+          id: String(nameRows[0].id || sid).trim() || sid,
+          kelas: String(nameRows[0].kelas || '').trim(),
+        };
+      }
+    }
+    return { tablePopulated: true, found: false, id: sid, kelas: cls };
   } catch {
     // students table may not be initialized yet
-    return { tablePopulated: false, found: true, id: sid, kelas: '' };
+    return { tablePopulated: false, found: true, id: sid, kelas: cls };
   }
 }
 
@@ -837,12 +864,14 @@ async function syncSumatifScoreInMysql(activePool, params) {
     }
 
     const normalizedEntries = [...entries];
-    // For non-admin student auto-sync, verify studentId/NIS when students table is populated
+    // For non-admin student auto-sync, verify studentId/NIS/nama when students table is populated
     if (!isAdmin && normalizedEntries.length === 1) {
       const stuCheck = await resolveStudentCanonicalInConn(
         conn,
         normalizedEntries[0].studentId,
-        normalizedEntries[0].studentNis
+        normalizedEntries[0].studentNis,
+        normalizedEntries[0].studentName,
+        kelas
       );
       if (stuCheck.tablePopulated && !stuCheck.found) {
         await conn.rollback().catch(() => {});
@@ -868,7 +897,7 @@ async function syncSumatifScoreInMysql(activePool, params) {
     const autoId = `${autoPrefix}${slugifyTermPartServer(ta)}__${sem}__${slugifyTermPartServer(kelas)}__${slugifyTermPartServer(canonicalTpId)}`;
 
     const [sumRows] = await conn.execute(
-      'SELECT * FROM nilai_sumatif WHERE tahun_pelajaran = ? AND semester = ? AND kelas = ? FOR UPDATE',
+      'SELECT * FROM nilai_sumatif WHERE tahun_pelajaran = ? AND semester = ? AND LOWER(TRIM(kelas)) = LOWER(TRIM(?)) FOR UPDATE',
       [ta, sem, kelas]
     );
 
@@ -1013,7 +1042,9 @@ async function syncAsesmenHarianScoreInMysql(activePool, params) {
       const stuCheck = await resolveStudentCanonicalInConn(
         conn,
         normalizedEntries[0].studentId,
-        normalizedEntries[0].studentNis
+        normalizedEntries[0].studentNis,
+        normalizedEntries[0].studentName,
+        kelas
       );
       if (stuCheck.tablePopulated && !stuCheck.found) {
         await conn.rollback().catch(() => {});
@@ -1411,6 +1442,7 @@ export async function handleAdministrasiApiRequest({ method, subPath, body, auth
       .map((e) => ({
         studentId: String(e?.studentId || '').trim(),
         studentNis: String(e?.studentNis || '').trim(),
+        studentName: String(e?.studentName || '').trim(),
         score: Number(e?.score),
       }))
       .filter((e) => e.studentId !== '' && Number.isFinite(e.score));
@@ -1511,6 +1543,7 @@ export async function handleAdministrasiApiRequest({ method, subPath, body, auth
       .map((e) => ({
         studentId: String(e?.studentId || '').trim(),
         studentNis: String(e?.studentNis || '').trim(),
+        studentName: String(e?.studentName || '').trim(),
         score: Number(e?.score),
       }))
       .filter((e) => e.studentId !== '' && Number.isFinite(e.score));

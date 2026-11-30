@@ -104,13 +104,16 @@ import StudentSoalRunner from './components/StudentSoalRunner';
 import { AdminMaterialPrintModal } from './components/AdminMaterialPrintModal';
 import { AdminQuestionAnalysis } from './components/AdminQuestionAnalysis';
 import {
+  AbsensiRecord,
   AdministrasiSubTab,
+  AgendaHarianItem,
   DEFAULT_JADWAL_SCHEDULE_SETTINGS,
   DEFAULT_SEMESTER,
   DEFAULT_TAHUN_PELAJARAN,
   DEFAULT_TAHUN_PELAJARAN_LIST,
   JadwalPelajaranItem,
   JadwalScheduleSettings,
+  NilaiAsesmenHarianItem,
   NilaiSubTab,
   NilaiSumatifItem,
   SemesterType,
@@ -128,7 +131,9 @@ import {
   EMPTY_ADMINISTRASI_BUNDLE,
   fetchAdministrasiAll,
   fetchAdministrasiHealth,
+  syncAsesmenHarianScoreToFirestore,
   syncAsesmenHarianScoreToMysql,
+  syncSumatifScoreToFirestore,
   syncSumatifScoreToMysql,
 } from './administrasiApi';
 import { resolveCourseImageUrl, getPublicFallbackImageUrl } from './courseImageMap';
@@ -509,6 +514,13 @@ export default function App() {
   const [mysqlAdministrasiData, setMysqlAdministrasiData] = useState<AdministrasiMysqlBundle>(
     EMPTY_ADMINISTRASI_BUNDLE
   );
+  const [firestoreAdministrasiData, setFirestoreAdministrasiData] = useState<AdministrasiMysqlBundle>(
+    EMPTY_ADMINISTRASI_BUNDLE
+  );
+  const [pendingAutoSyncCount, setPendingAutoSyncCount] = useState(0);
+  const activeAdministrasiData = administrasiDbStatus.connected
+    ? mysqlAdministrasiData
+    : firestoreAdministrasiData;
   const [realtimeNow, setRealtimeNow] = useState<Date>(() => new Date());
   const [legacyMaterialConfigs, setLegacyMaterialConfigs] = useState<Record<string, {
     isActive: boolean; 
@@ -657,7 +669,23 @@ export default function App() {
   const [asesmenHarianSoalLinks, setAsesmenHarianSoalLinks] = useState<Record<string, AsesmenHarianSoalLink>>({});
   const [soalDbConfigured, setSoalDbConfigured] = useState<boolean>(true);
   const [soalDbError, setSoalDbError] = useState<string | null>(null);
-  const [soalAdminToken, setSoalAdminToken] = useState<string | null>(null);
+  const [soalAdminToken, setSoalAdminTokenState] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem('soalAdminToken');
+    } catch {
+      return null;
+    }
+  });
+  const setSoalAdminToken = useCallback((token: string | null) => {
+    setSoalAdminTokenState(token);
+    try {
+      if (token) {
+        sessionStorage.setItem('soalAdminToken', token);
+      } else {
+        sessionStorage.removeItem('soalAdminToken');
+      }
+    } catch {}
+  }, []);
   const [activeSoalSetId, setActiveSoalSetId] = useState<string | null>(() => sessionStorage.getItem('activeSoalSetId'));
   const [isPreviewingSoal, setIsPreviewingSoal] = useState(false);
   const [messageTargetStudent, setMessageTargetStudent] = useState<any>(null);
@@ -885,7 +913,12 @@ export default function App() {
   }, [fetchAdministrasiFromMysql]);
 
   useEffect(() => {
-    if (isAdmin || currentPage === 'student_dashboard') {
+    if (
+      isAdmin ||
+      currentPage === 'student_dashboard' ||
+      currentPage === 'soal_confirm' ||
+      currentPage === 'soal'
+    ) {
       fetchAdministrasiFromMysql();
     }
   }, [isAdmin, adminTab, currentPage, fetchAdministrasiFromMysql]);
@@ -1094,34 +1127,50 @@ export default function App() {
   const autoSyncedAhSigRef = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
-    if (!isAdmin || !administrasiDbStatus.connected || !soalAdminToken) return;
+    if (!isAdmin || administrasiDbStatus.loading) return;
     if (isAutoSyncingScoresRef.current) return;
 
     const studentById = new Map<string, any>();
     const studentByNis = new Map<string, any>();
+    const studentByName = new Map<string, any>();
     scopedStudents.forEach((s) => {
       if (s.id) studentById.set(String(s.id), s);
       const nis = String(s.nis || '').trim();
       if (nis) studentByNis.set(nis, s);
+      const nm = String(s.nama || '').trim().toLowerCase();
+      const kl = String(s.kelas || '').trim().toLowerCase();
+      if (nm) {
+        if (kl) studentByName.set(`${nm}|${kl}`, s);
+        if (!studentByName.has(nm)) studentByName.set(nm, s);
+      }
     });
 
-    const pendingSumatifCalls: Array<Parameters<typeof syncSumatifScoreToMysql>[0]> = [];
-    const pendingAhCalls: Array<Parameters<typeof syncAsesmenHarianScoreToMysql>[0]> = [];
+    const pendingSumatifItems: Array<{
+      sigKey: string;
+      sigVal: string;
+      payload: Parameters<typeof syncSumatifScoreToMysql>[0];
+    }> = [];
+    const pendingAhItems: Array<{
+      sigKey: string;
+      sigVal: string;
+      payload: Parameters<typeof syncAsesmenHarianScoreToMysql>[0];
+    }> = [];
 
     // 1. Background auto-sync Soal Sumatif -> Nilai Sumatif / Praktikum TP
     for (const set of enrichedSoalSets) {
       if (set.soalType !== 'sumatif') continue;
       const link = soalSetTpLinks[set.id];
       const tpId = String(link?.tpId || '').trim();
-      if (!tpId) continue;
+      const tpKodeLink = String(link?.tpKode || '').trim();
+      if (!tpId && !tpKodeLink) continue;
 
       const tp =
-        mysqlAdministrasiData.tp.find((t) => t.id === tpId) ||
-        (link?.tpKode
-          ? mysqlAdministrasiData.tp.find(
+        (tpId ? activeAdministrasiData.tp.find((t) => t.id === tpId) : undefined) ||
+        (tpKodeLink
+          ? activeAdministrasiData.tp.find(
               (t) =>
-                t.kodeTp.trim().toUpperCase() === link.tpKode!.trim().toUpperCase() &&
-                t.tahunPelajaran === activeTahunPelajaran
+                t.kodeTp.trim().toUpperCase() === tpKodeLink.toUpperCase() &&
+                (!t.tahunPelajaran || t.tahunPelajaran === activeTahunPelajaran)
             )
           : undefined);
       if (!tp) continue;
@@ -1130,12 +1179,16 @@ export default function App() {
       if (target.requiresChoice || !target.resolvedKind) continue;
 
       const setCourseId = `soal_${set.id}`;
-      const byKelas = new Map<string, Map<string, { score: number; nis: string }>>();
+      const byKelas = new Map<string, Map<string, { score: number; nis: string; name: string }>>();
       scopedAssessments.forEach((a) => {
         if (a.courseId !== setCourseId) return;
+        const rawName = String(a.studentName || '').trim().toLowerCase();
+        const rawKelas = String(a.studentKelas || '').trim().toLowerCase();
         const stu =
           (a.studentId && studentById.get(String(a.studentId))) ||
           (a.studentNis && studentByNis.get(String(a.studentNis).trim())) ||
+          (rawName && rawKelas && studentByName.get(`${rawName}|${rawKelas}`)) ||
+          (rawName && studentByName.get(rawName)) ||
           null;
         const canonicalSid = String(stu?.id || a.studentId || '').trim();
         const canonicalKelas = String(stu?.kelas || a.studentKelas || '').trim();
@@ -1148,12 +1201,13 @@ export default function App() {
           clsMap.set(canonicalSid, {
             score: scoreNum,
             nis: String(stu?.nis || a.studentNis || '').trim(),
+            name: String(stu?.nama || a.studentName || '').trim(),
           });
         }
       });
 
       for (const [kelas, clsMap] of byKelas.entries()) {
-        const existingRow = mysqlAdministrasiData.sumatif.find((item) => {
+        const existingRow = activeAdministrasiData.sumatif.find((item) => {
           if (item.tahunPelajaran !== activeTahunPelajaran || item.semester !== activeSemester) return false;
           if ((item.kelas || '').trim().toLowerCase() !== kelas.toLowerCase()) return false;
           const tpMatches =
@@ -1170,35 +1224,43 @@ export default function App() {
         });
 
         const existingScores = existingRow?.scores || {};
-        const pendingEntries: Array<{ studentId: string; studentNis?: string; score: number }> = [];
+        const pendingEntries: Array<{ studentId: string; studentNis?: string; studentName?: string; score: number }> = [];
         clsMap.forEach((val, sid) => {
-          const cur = existingScores[sid];
+          const cur = existingScores[sid] ?? (val.nis ? existingScores[val.nis] : undefined);
           const hasCur = cur !== undefined && cur !== null && !Number.isNaN(Number(cur));
           if (!hasCur || val.score > Number(cur)) {
-            pendingEntries.push({ studentId: sid, studentNis: val.nis, score: val.score });
+            pendingEntries.push({
+              studentId: sid,
+              studentNis: val.nis,
+              studentName: val.name,
+              score: val.score,
+            });
           }
         });
 
         if (pendingEntries.length === 0) continue;
 
-        const sigKey = `${activeTahunPelajaran}|${activeSemester}|${set.id}|${tp.id}|${target.resolvedKind}|${kelas}`;
+        const sigKey = `${administrasiDbStatus.connected ? 'mysql' : 'fs'}|${activeTahunPelajaran}|${activeSemester}|${set.id}|${tp.id}|${target.resolvedKind}|${kelas}`;
         const sigVal = pendingEntries
           .map((e) => `${e.studentId}:${e.score}`)
           .sort()
           .join(',');
         if (autoSyncedSumatifSigRef.current.get(sigKey) === sigVal) continue;
-        autoSyncedSumatifSigRef.current.set(sigKey, sigVal);
 
-        pendingSumatifCalls.push({
-          tahunPelajaran: activeTahunPelajaran,
-          semester: activeSemester,
-          kelas,
-          tpId: tp.id,
-          tpKode: tp.kodeTp,
-          targetKind: target.resolvedKind,
-          soalSetTitle: set.title,
-          overwriteMode: 'highest',
-          entries: pendingEntries,
+        pendingSumatifItems.push({
+          sigKey,
+          sigVal,
+          payload: {
+            tahunPelajaran: activeTahunPelajaran,
+            semester: activeSemester,
+            kelas,
+            tpId: tp.id,
+            tpKode: tp.kodeTp,
+            targetKind: target.resolvedKind,
+            soalSetTitle: set.title,
+            overwriteMode: 'highest',
+            entries: pendingEntries,
+          },
         });
       }
     }
@@ -1210,7 +1272,7 @@ export default function App() {
       const linkSem = link.semester || DEFAULT_SEMESTER;
       if (linkTa !== activeTahunPelajaran || linkSem !== activeSemester) continue;
 
-      const ag = mysqlAdministrasiData.agenda.find(
+      const ag = activeAdministrasiData.agenda.find(
         (a) =>
           a.id === link.agendaId &&
           a.tahunPelajaran === activeTahunPelajaran &&
@@ -1232,12 +1294,12 @@ export default function App() {
 
       const isStudentAbsent = (sid: string): boolean => {
         if (isAttendanceExempt) return false;
-        const exactRec = mysqlAdministrasiData.absensi.find((r) => r.agendaId === ag.id);
+        const exactRec = activeAdministrasiData.absensi.find((r) => r.agendaId === ag.id);
         if (exactRec?.entries) {
           const st = exactRec.entries[sid]?.status;
           return st === 'S' || st === 'I' || st === 'A';
         }
-        const sameDayRecs = mysqlAdministrasiData.absensi.filter(
+        const sameDayRecs = activeAdministrasiData.absensi.filter(
           (r) =>
             String(r.kelas || '').trim().toLowerCase() === targetKelas.toLowerCase() &&
             r.tanggal === ag.tanggal
@@ -1264,7 +1326,7 @@ export default function App() {
       };
 
       const courseKey = `soal_${link.setId}`;
-      const bestByStudent = new Map<string, { score: number; nis: string }>();
+      const bestByStudent = new Map<string, { score: number; nis: string; name: string }>();
       scopedAssessments.forEach((a) => {
         if (a.courseId !== courseKey) return;
         const sid = resolveClassStudentId(a);
@@ -1273,70 +1335,104 @@ export default function App() {
         const stu = classStudents.find((s) => s.id === sid);
         const prev = bestByStudent.get(sid);
         if (!prev || scoreNum > prev.score) {
-          bestByStudent.set(sid, { score: scoreNum, nis: String(stu?.nis || '').trim() });
+          bestByStudent.set(sid, {
+            score: scoreNum,
+            nis: String(stu?.nis || '').trim(),
+            name: String(stu?.nama || a.studentName || '').trim(),
+          });
         }
       });
 
-      const existingAhRow = mysqlAdministrasiData.asesmenHarian.find(
+      const existingAhRow = activeAdministrasiData.asesmenHarian.find(
         (item) => item.agendaId === ag.id || item.id === ag.id
       );
       const existingScores = existingAhRow?.scores || {};
-      const pendingEntries: Array<{ studentId: string; studentNis?: string; score: number }> = [];
+      const pendingEntries: Array<{ studentId: string; studentNis?: string; studentName?: string; score: number }> = [];
       bestByStudent.forEach((val, sid) => {
-        const cur = existingScores[sid];
+        const cur = existingScores[sid] ?? (val.nis ? existingScores[val.nis] : undefined);
         const hasCur = cur !== undefined && cur !== null && !Number.isNaN(Number(cur));
         if (!hasCur || val.score > Number(cur)) {
-          pendingEntries.push({ studentId: sid, studentNis: val.nis, score: val.score });
+          pendingEntries.push({
+            studentId: sid,
+            studentNis: val.nis,
+            studentName: val.name,
+            score: val.score,
+          });
         }
       });
 
       if (pendingEntries.length === 0) continue;
 
-      const sigKey = `${activeTahunPelajaran}|${activeSemester}|${ag.id}|${link.setId}`;
+      const sigKey = `${administrasiDbStatus.connected ? 'mysql' : 'fs'}|${activeTahunPelajaran}|${activeSemester}|${ag.id}|${link.setId}`;
       const sigVal = pendingEntries
         .map((e) => `${e.studentId}:${e.score}`)
         .sort()
         .join(',');
       if (autoSyncedAhSigRef.current.get(sigKey) === sigVal) continue;
-      autoSyncedAhSigRef.current.set(sigKey, sigVal);
 
-      pendingAhCalls.push({
-        tahunPelajaran: activeTahunPelajaran,
-        semester: activeSemester,
-        kelas: targetKelas,
-        agendaId: ag.id,
-        tanggal: ag.tanggal,
-        materi: ag.materi,
-        tpId: ag.tpId || '',
-        tpKode: ag.tpKode || '',
-        overwriteMode: 'highest',
-        entries: pendingEntries,
+      pendingAhItems.push({
+        sigKey,
+        sigVal,
+        payload: {
+          tahunPelajaran: activeTahunPelajaran,
+          semester: activeSemester,
+          kelas: targetKelas,
+          agendaId: ag.id,
+          tanggal: ag.tanggal,
+          materi: ag.materi,
+          tpId: ag.tpId || '',
+          tpKode: ag.tpKode || '',
+          overwriteMode: 'highest',
+          entries: pendingEntries,
+        },
       });
     }
 
-    if (pendingSumatifCalls.length === 0 && pendingAhCalls.length === 0) return;
+    const totalPending = pendingSumatifItems.length + pendingAhItems.length;
+    if (totalPending === 0) {
+      setPendingAutoSyncCount(0);
+      return;
+    }
 
+    if (administrasiDbStatus.connected && !soalAdminToken) {
+      setPendingAutoSyncCount(totalPending);
+      return;
+    }
+
+    setPendingAutoSyncCount(0);
     isAutoSyncingScoresRef.current = true;
     (async () => {
       let didWrite = false;
       try {
-        for (const payload of pendingSumatifCalls) {
+        for (const item of pendingSumatifItems) {
           try {
-            const res = await syncSumatifScoreToMysql(payload, soalAdminToken);
+            const res = administrasiDbStatus.connected
+              ? await syncSumatifScoreToMysql(item.payload, soalAdminToken)
+              : await syncSumatifScoreToFirestore(db, item.payload);
+            autoSyncedSumatifSigRef.current.set(item.sigKey, item.sigVal);
             if ((res?.updatedCount || 0) > 0) didWrite = true;
-          } catch (err) {
+          } catch (err: any) {
+            if (err?.status === 401) {
+              setSoalAdminToken(null);
+            }
             console.warn('Background auto-sync Soal Sumatif gagal:', err);
           }
         }
-        for (const payload of pendingAhCalls) {
+        for (const item of pendingAhItems) {
           try {
-            const res = await syncAsesmenHarianScoreToMysql(payload, soalAdminToken);
+            const res = administrasiDbStatus.connected
+              ? await syncAsesmenHarianScoreToMysql(item.payload, soalAdminToken)
+              : await syncAsesmenHarianScoreToFirestore(db, item.payload);
+            autoSyncedAhSigRef.current.set(item.sigKey, item.sigVal);
             if ((res?.updatedCount || 0) > 0) didWrite = true;
-          } catch (err) {
+          } catch (err: any) {
+            if (err?.status === 401) {
+              setSoalAdminToken(null);
+            }
             console.warn('Background auto-sync Asesmen Harian gagal:', err);
           }
         }
-        if (didWrite) {
+        if (didWrite && administrasiDbStatus.connected) {
           await fetchAdministrasiFromMysql();
         }
       } finally {
@@ -1345,16 +1441,18 @@ export default function App() {
     })();
   }, [
     isAdmin,
+    administrasiDbStatus.loading,
     administrasiDbStatus.connected,
     soalAdminToken,
+    setSoalAdminToken,
     enrichedSoalSets,
     soalSetTpLinks,
     asesmenHarianSoalLinks,
-    mysqlAdministrasiData.tp,
-    mysqlAdministrasiData.sumatif,
-    mysqlAdministrasiData.agenda,
-    mysqlAdministrasiData.absensi,
-    mysqlAdministrasiData.asesmenHarian,
+    activeAdministrasiData.tp,
+    activeAdministrasiData.sumatif,
+    activeAdministrasiData.agenda,
+    activeAdministrasiData.absensi,
+    activeAdministrasiData.asesmenHarian,
     scopedStudents,
     scopedAssessments,
     activeTahunPelajaran,
@@ -2374,6 +2472,85 @@ export default function App() {
       unsubGlobalStudents();
     };
   }, [isAdmin, currentStudent, currentPage, studentTab]);
+
+  // Real-time Firestore listener for Administrasi Pembelajaran fallback when MySQL is disconnected
+  useEffect(() => {
+    if (administrasiDbStatus.loading || administrasiDbStatus.connected) {
+      return;
+    }
+    if (!isAdmin && !currentStudent?.id) {
+      setFirestoreAdministrasiData(EMPTY_ADMINISTRASI_BUNDLE);
+      return;
+    }
+
+    const unsubs: (() => void)[] = [];
+
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'tujuan_pembelajaran'),
+        (snap) => {
+          const tp = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as TujuanPembelajaranItem));
+          setFirestoreAdministrasiData((prev) => ({ ...prev, tp }));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'tujuan_pembelajaran')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'agenda_harian'),
+        (snap) => {
+          const agenda = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as AgendaHarianItem));
+          setFirestoreAdministrasiData((prev) => ({ ...prev, agenda }));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'agenda_harian')
+      )
+    );
+
+    if (isAdmin) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'absensi_siswa'),
+          (snap) => {
+            const absensi = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as AbsensiRecord));
+            setFirestoreAdministrasiData((prev) => ({ ...prev, absensi }));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'absensi_siswa')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'nilai_sumatif'),
+          (snap) => {
+            const sumatif = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as NilaiSumatifItem));
+            setFirestoreAdministrasiData((prev) => ({ ...prev, sumatif }));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'nilai_sumatif')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'nilai_asesmen_harian'),
+          (snap) => {
+            const asesmenHarian = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as NilaiAsesmenHarianItem));
+            setFirestoreAdministrasiData((prev) => ({ ...prev, asesmenHarian }));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'nilai_asesmen_harian')
+        )
+      );
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [
+    isAdmin,
+    currentStudent?.id,
+    administrasiDbStatus.loading,
+    administrasiDbStatus.connected,
+  ]);
 
   // Real-time listener for student's Nilai Sumatif TP & Sumatif Praktikum TP
   useEffect(() => {
@@ -5232,12 +5409,14 @@ export default function App() {
           activeTahunPelajaran={activeTahunPelajaran}
           activeSemester={activeSemester}
           soalSetTpLink={soalSetTpLinks[selectedSoalSet.id]}
-          tpList={administrasiDbStatus.connected ? mysqlAdministrasiData.tp : []}
+          tpList={administrasiDbStatus.connected ? mysqlAdministrasiData.tp : (studentTpList.length > 0 ? studentTpList : firestoreAdministrasiData.tp)}
           asesmenHarianSoalLinks={asesmenHarianSoalLinks}
-          agendaList={administrasiDbStatus.connected ? mysqlAdministrasiData.agenda : []}
+          agendaList={activeAdministrasiData.agenda}
           administrasiConnected={administrasiDbStatus.connected}
           onSumatifSynced={() => {
-            fetchAdministrasiFromMysql();
+            if (administrasiDbStatus.connected) {
+              fetchAdministrasiFromMysql();
+            }
           }}
           isAdminPreview={isAdmin || isPreviewingSoal}
           isDarkMode={isDarkMode}
@@ -9873,6 +10052,7 @@ export default function App() {
                 administrasiDbStatus={administrasiDbStatus}
                 mysqlAdministrasiData={mysqlAdministrasiData}
                 soalAdminToken={soalAdminToken}
+                pendingAutoSyncCount={pendingAutoSyncCount}
                 onRefreshAdministrasi={fetchAdministrasiFromMysql}
                 onRequireMysqlAuth={() => {
                   setStudentsAuthPasscodeError(null);
@@ -9915,7 +10095,12 @@ export default function App() {
                 onRefreshSoal={fetchSoalFromMysql}
                 mysqlTpList={administrasiDbStatus.connected ? mysqlAdministrasiData.tp : undefined}
                 administrasiConnected={administrasiDbStatus.connected}
-                mysqlSumatifList={administrasiDbStatus.connected ? mysqlAdministrasiData.sumatif : []}
+                mysqlSumatifList={activeAdministrasiData.sumatif}
+                pendingAutoSyncCount={pendingAutoSyncCount}
+                onRequireMysqlAuth={() => {
+                  setStudentsAuthPasscodeError(null);
+                  setIsStudentsAuthModalOpen(true);
+                }}
                 onRefreshAdministrasi={fetchAdministrasiFromMysql}
                 onPreviewSet={(set) => {
                   setActiveSoalSetId(set.id);
