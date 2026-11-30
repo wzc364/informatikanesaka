@@ -737,10 +737,41 @@ function todayIsoDateServer() {
   return `${y}-${m}-${d}`;
 }
 
+async function resolveStudentCanonicalInConn(conn, studentId, studentNis) {
+  const sid = String(studentId || '').trim();
+  const nis = String(studentNis || '').trim();
+  try {
+    const [[cntRow]] = await conn.execute('SELECT COUNT(*) AS cnt FROM students');
+    const totalStudents = Number(cntRow?.cnt || 0);
+    if (totalStudents === 0) {
+      return { tablePopulated: false, found: true, id: sid, kelas: '' };
+    }
+    const [stuRows] =
+      nis !== ''
+        ? await conn.execute(
+            'SELECT id, kelas FROM students WHERE id = ? OR (nis <> \'\' AND nis = ?) LIMIT 1',
+            [sid, nis]
+          )
+        : await conn.execute('SELECT id, kelas FROM students WHERE id = ? LIMIT 1', [sid]);
+    if (Array.isArray(stuRows) && stuRows[0]) {
+      return {
+        tablePopulated: true,
+        found: true,
+        id: String(stuRows[0].id || sid).trim() || sid,
+        kelas: String(stuRows[0].kelas || '').trim(),
+      };
+    }
+    return { tablePopulated: true, found: false, id: sid, kelas: '' };
+  } catch {
+    // students table may not be initialized yet
+    return { tablePopulated: false, found: true, id: sid, kelas: '' };
+  }
+}
+
 async function syncSumatifScoreInMysql(activePool, params) {
   const ta = normalizeTa(params.tahunPelajaran);
   const sem = normalizeSemester(params.semester);
-  const kelas = String(params.kelas || '').trim();
+  let kelas = String(params.kelas || '').trim();
   const tpId = String(params.tpId || '').trim();
   const fallbackTpKode = String(params.tpKode || '').trim();
   const requestedKind =
@@ -762,10 +793,16 @@ async function syncSumatifScoreInMysql(activePool, params) {
   try {
     await conn.beginTransaction();
 
-    const [tpRows] = await conn.execute(
+    let [tpRows] = await conn.execute(
       'SELECT * FROM tujuan_pembelajaran WHERE id = ? LIMIT 1',
       [tpId]
     );
+    if ((!Array.isArray(tpRows) || tpRows.length === 0) && fallbackTpKode) {
+      [tpRows] = await conn.execute(
+        'SELECT * FROM tujuan_pembelajaran WHERE kode_tp = ? AND tahun_pelajaran = ? LIMIT 1',
+        [fallbackTpKode, ta]
+      );
+    }
     const tpRow = Array.isArray(tpRows) && tpRows[0] ? tpRows[0] : null;
     if (!tpRow && !isAdmin) {
       await conn.rollback().catch(() => {});
@@ -774,6 +811,7 @@ async function syncSumatifScoreInMysql(activePool, params) {
         payload: { error: 'Tujuan Pembelajaran terkait tidak ditemukan di MySQL.' },
       };
     }
+    const canonicalTpId = String(tpRow?.id || tpId).trim();
 
     const tpIsSumatif = Boolean(tpRow?.is_sumatif);
     const tpIsPraktikum = Boolean(tpRow?.is_praktikum);
@@ -798,21 +836,28 @@ async function syncSumatifScoreInMysql(activePool, params) {
       effectiveKind = 'sumatif';
     }
 
-    // For non-admin student auto-sync, verify studentId exists when students table is populated
-    if (!isAdmin && entries.length === 1) {
-      const [[cntRow]] = await conn.execute('SELECT COUNT(*) AS cnt FROM students');
-      const totalStudents = Number(cntRow?.cnt || 0);
-      if (totalStudents > 0) {
-        const [stuRows] = await conn.execute(
-          'SELECT id FROM students WHERE id = ? LIMIT 1',
-          [entries[0].studentId]
-        );
-        if (!Array.isArray(stuRows) || stuRows.length === 0) {
-          await conn.rollback().catch(() => {});
-          return {
-            status: 404,
-            payload: { error: 'Data siswa tidak ditemukan di MySQL.' },
-          };
+    const normalizedEntries = [...entries];
+    // For non-admin student auto-sync, verify studentId/NIS when students table is populated
+    if (!isAdmin && normalizedEntries.length === 1) {
+      const stuCheck = await resolveStudentCanonicalInConn(
+        conn,
+        normalizedEntries[0].studentId,
+        normalizedEntries[0].studentNis
+      );
+      if (stuCheck.tablePopulated && !stuCheck.found) {
+        await conn.rollback().catch(() => {});
+        return {
+          status: 404,
+          payload: { error: 'Data siswa tidak ditemukan di MySQL.' },
+        };
+      }
+      if (stuCheck.found) {
+        normalizedEntries[0] = {
+          ...normalizedEntries[0],
+          studentId: stuCheck.id,
+        };
+        if (stuCheck.kelas) {
+          kelas = stuCheck.kelas;
         }
       }
     }
@@ -820,7 +865,7 @@ async function syncSumatifScoreInMysql(activePool, params) {
     const resolvedTpKode = String(tpRow?.kode_tp || fallbackTpKode || '').trim();
     const desiredJenis = effectiveKind === 'praktikum' ? 'Praktik' : 'Sumatif Lingkup Materi';
     const autoPrefix = effectiveKind === 'praktikum' ? 'auto_praktik__' : 'auto_sumatif__';
-    const autoId = `${autoPrefix}${slugifyTermPartServer(ta)}__${sem}__${slugifyTermPartServer(kelas)}__${slugifyTermPartServer(tpId)}`;
+    const autoId = `${autoPrefix}${slugifyTermPartServer(ta)}__${sem}__${slugifyTermPartServer(kelas)}__${slugifyTermPartServer(canonicalTpId)}`;
 
     const [sumRows] = await conn.execute(
       'SELECT * FROM nilai_sumatif WHERE tahun_pelajaran = ? AND semester = ? AND kelas = ? FOR UPDATE',
@@ -838,7 +883,7 @@ async function syncSumatifScoreInMysql(activePool, params) {
       const rowTpId = String(r.tp_id || '').trim();
       const rowTpKode = String(r.tp_kode || '').trim().toUpperCase();
       return (
-        (rowTpId !== '' && rowTpId === tpId) ||
+        (rowTpId !== '' && (rowTpId === canonicalTpId || rowTpId === tpId)) ||
         (resolvedTpKode !== '' && rowTpKode === resolvedTpKode.toUpperCase())
       );
     });
@@ -855,7 +900,7 @@ async function syncSumatifScoreInMysql(activePool, params) {
     };
 
     let updatedCount = 0;
-    for (const entry of entries) {
+    for (const entry of normalizedEntries) {
       const sid = String(entry.studentId || '').trim();
       if (!sid) continue;
       const cleanScore = Math.round(Math.max(0, Math.min(100, Number(entry.score))));
@@ -890,7 +935,7 @@ async function syncSumatifScoreInMysql(activePool, params) {
         judul: existingItem?.judul || resolvedTpKode || soalSetTitle || 'Sumatif',
         jenis: existingItem?.jenis || desiredJenis,
         tanggal: existingItem?.tanggal || todayIsoDateServer(),
-        tpId: existingItem?.tpId || tpId,
+        tpId: existingItem?.tpId || canonicalTpId,
         tpKode: existingItem?.tpKode || resolvedTpKode,
         bobot: existingItem?.bobot || 1,
         scores: mergedScores,
@@ -909,6 +954,194 @@ async function syncSumatifScoreInMysql(activePool, params) {
         ok: true,
         id: saved.id,
         targetKind: effectiveKind,
+        updatedCount,
+        item: saved.item,
+      },
+    };
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+async function syncAsesmenHarianScoreInMysql(activePool, params) {
+  const agendaId = String(params.agendaId || '').trim();
+  const ta = normalizeTa(params.tahunPelajaran);
+  const sem = normalizeSemester(params.semester);
+  let kelas = String(params.kelas || '').trim();
+  let tanggal = String(params.tanggal || '').trim();
+  let materi = String(params.materi || '').trim();
+  let tpId = String(params.tpId || '').trim();
+  let tpKode = String(params.tpKode || '').trim();
+  const overwriteMode =
+    params.overwriteMode === 'latest' || params.overwriteMode === 'fill_empty'
+      ? params.overwriteMode
+      : 'highest';
+  const entries = Array.isArray(params.entries) ? params.entries : [];
+  const isAdmin = Boolean(params.isAdmin);
+  const now = new Date().toISOString();
+
+  const conn = await activePool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [agRows] = await conn.execute(
+      'SELECT * FROM agenda_harian WHERE id = ? LIMIT 1',
+      [agendaId]
+    );
+    const agRow = Array.isArray(agRows) && agRows[0] ? agRows[0] : null;
+    if (!agRow && !isAdmin) {
+      await conn.rollback().catch(() => {});
+      return {
+        status: 404,
+        payload: { error: 'Agenda Harian terkait tidak ditemukan di MySQL.' },
+      };
+    }
+
+    const effectiveTa = agRow ? normalizeTa(agRow.tahun_pelajaran) : ta;
+    const effectiveSem = agRow ? normalizeSemester(agRow.semester) : sem;
+    if (agRow?.kelas) kelas = String(agRow.kelas).trim();
+    if (agRow?.tanggal) tanggal = String(agRow.tanggal).trim();
+    if (agRow?.materi) materi = String(agRow.materi).trim();
+    if (agRow?.tp_id) tpId = String(agRow.tp_id).trim();
+    if (agRow?.tp_kode) tpKode = String(agRow.tp_kode).trim();
+
+    const normalizedEntries = [...entries];
+    if (!isAdmin && normalizedEntries.length === 1) {
+      const stuCheck = await resolveStudentCanonicalInConn(
+        conn,
+        normalizedEntries[0].studentId,
+        normalizedEntries[0].studentNis
+      );
+      if (stuCheck.tablePopulated && !stuCheck.found) {
+        await conn.rollback().catch(() => {});
+        return {
+          status: 404,
+          payload: { error: 'Data siswa tidak ditemukan di MySQL.' },
+        };
+      }
+      if (stuCheck.found) {
+        normalizedEntries[0] = {
+          ...normalizedEntries[0],
+          studentId: stuCheck.id,
+        };
+        if (!kelas && stuCheck.kelas) {
+          kelas = stuCheck.kelas;
+        }
+      }
+    }
+
+    // Check attendance: skip students marked S / I / A unless attendanceMode exempts it
+    const attendanceMode = String(agRow?.attendance_mode || '').trim();
+    const isAttendanceExempt =
+      attendanceMode === 'no_attendance' || attendanceMode === 'all_present';
+    const absentSet = new Set();
+    if (!isAttendanceExempt) {
+      const [absByAgenda] = await conn.execute(
+        'SELECT entries_json FROM absensi_siswa WHERE agenda_id = ? LIMIT 1',
+        [agendaId]
+      );
+      const exactEntries =
+        Array.isArray(absByAgenda) && absByAgenda[0]
+          ? safeJsonParse(absByAgenda[0].entries_json, {})
+          : null;
+      if (exactEntries) {
+        for (const [sid, val] of Object.entries(exactEntries)) {
+          const st = String(val?.status || '').trim();
+          if (st === 'S' || st === 'I' || st === 'A') {
+            absentSet.add(sid);
+          }
+        }
+      } else if (kelas && tanggal) {
+        const [sameDayRows] = await conn.execute(
+          'SELECT entries_json FROM absensi_siswa WHERE tahun_pelajaran = ? AND semester = ? AND kelas = ? AND tanggal = ?',
+          [effectiveTa, effectiveSem, kelas, tanggal]
+        );
+        for (const row of Array.isArray(sameDayRows) ? sameDayRows : []) {
+          const parsed = safeJsonParse(row.entries_json, {});
+          for (const [sid, val] of Object.entries(parsed)) {
+            const st = String(val?.status || '').trim();
+            if (st === 'S' || st === 'I' || st === 'A') {
+              absentSet.add(sid);
+            }
+          }
+        }
+      }
+    }
+
+    const [ahRows] = await conn.execute(
+      'SELECT * FROM nilai_asesmen_harian WHERE id = ? OR agenda_id = ? FOR UPDATE',
+      [agendaId, agendaId]
+    );
+    const preferredRow =
+      (Array.isArray(ahRows) ? ahRows.find((r) => String(r.agenda_id) === agendaId) : null) ||
+      (Array.isArray(ahRows) ? ahRows[0] : null) ||
+      null;
+    const existingItem = preferredRow ? mapAsesmenHarianRow(preferredRow) : null;
+    const targetId = existingItem?.id || agendaId;
+
+    const mergedScores = {
+      ...(existingItem?.scores && typeof existingItem.scores === 'object'
+        ? existingItem.scores
+        : {}),
+    };
+
+    let updatedCount = 0;
+    for (const entry of normalizedEntries) {
+      const sid = String(entry.studentId || '').trim();
+      if (!sid || absentSet.has(sid)) continue;
+      const cleanScore = Math.round(Math.max(0, Math.min(100, Number(entry.score))));
+      if (!Number.isFinite(cleanScore)) continue;
+      const prevRaw = mergedScores[sid];
+      const hasPrev = prevRaw !== undefined && prevRaw !== null && prevRaw !== '';
+      const prevNum = hasPrev ? Number(prevRaw) : NaN;
+
+      if (overwriteMode === 'fill_empty' && hasPrev && !Number.isNaN(prevNum)) {
+        continue;
+      }
+      if (overwriteMode === 'highest' && hasPrev && !Number.isNaN(prevNum)) {
+        const nextVal = Math.max(prevNum, cleanScore);
+        if (nextVal !== prevNum) {
+          mergedScores[sid] = nextVal;
+          updatedCount++;
+        }
+      } else {
+        mergedScores[sid] = cleanScore;
+        updatedCount++;
+      }
+    }
+
+    const saved = await upsertSingleEntityInConn(
+      conn,
+      'asesmen_harian',
+      {
+        id: targetId,
+        agendaId,
+        tahunPelajaran: effectiveTa,
+        semester: effectiveSem,
+        kelas,
+        tanggal: existingItem?.tanggal || tanggal || todayIsoDateServer(),
+        materi: existingItem?.materi || materi || 'Asesmen Harian',
+        tpId: existingItem?.tpId || tpId,
+        tpKode: existingItem?.tpKode || tpKode,
+        scores: mergedScores,
+        notes: existingItem?.notes || {},
+        createdAt: existingItem?.createdAt || now,
+        updatedAt: now,
+      },
+      targetId,
+      now
+    );
+
+    await conn.commit();
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        id: saved.id,
+        agendaId,
         updatedCount,
         item: saved.item,
       },
@@ -1177,6 +1410,7 @@ export async function handleAdministrasiApiRequest({ method, subPath, body, auth
     const validEntries = rawEntries
       .map((e) => ({
         studentId: String(e?.studentId || '').trim(),
+        studentNis: String(e?.studentNis || '').trim(),
         score: Number(e?.score),
       }))
       .filter((e) => e.studentId !== '' && Number.isFinite(e.score));
@@ -1254,6 +1488,101 @@ export async function handleAdministrasiApiRequest({ method, subPath, body, auth
     try {
       const activePool = await ensureAdministrasiSchema();
       return await syncSumatifScoreInMysql(activePool, syncPayload);
+    } catch (err) {
+      const mapped = formatDbError(err);
+      return {
+        status: mapped.status,
+        payload: { error: mapped.message, code: mapped.code },
+      };
+    }
+  }
+
+  // 2C. POST /api/administrasi/sync-asesmen-harian-score
+  // Student auto-submit allows 1 validated student score; Admin allows batch per-agenda sync.
+  if (cleanMethod === 'POST' && cleanPath === 'sync-asesmen-harian-score') {
+    const isAdmin = await verifyAdminToken(authHeader);
+    const rawEntries = Array.isArray(body?.entries)
+      ? body.entries
+      : body?.studentId
+      ? [{ studentId: body.studentId, studentNis: body.studentNis, score: body.score }]
+      : [];
+
+    const validEntries = rawEntries
+      .map((e) => ({
+        studentId: String(e?.studentId || '').trim(),
+        studentNis: String(e?.studentNis || '').trim(),
+        score: Number(e?.score),
+      }))
+      .filter((e) => e.studentId !== '' && Number.isFinite(e.score));
+
+    if (validEntries.length === 0) {
+      return {
+        status: 400,
+        payload: { error: 'Data studentId dan nilai (0-100) wajib diisi.' },
+      };
+    }
+    if (!isAdmin && validEntries.length !== 1) {
+      return {
+        status: 401,
+        payload: {
+          error: 'Sesi admin MySQL belum terverifikasi untuk sinkronisasi massal.',
+          code: 'ADMIN_UNAUTHORIZED',
+        },
+      };
+    }
+    if (validEntries.length > 500) {
+      return { status: 400, payload: { error: 'Maksimal 500 entri per sinkronisasi.' } };
+    }
+
+    const agendaId = String(body?.agendaId || '').trim();
+    if (!agendaId) {
+      return {
+        status: 400,
+        payload: { error: 'Parameter agendaId wajib diisi untuk sinkronisasi Asesmen Harian.' },
+      };
+    }
+
+    if (!isMysqlConfigured()) {
+      return {
+        status: 503,
+        payload: {
+          error: 'Database MySQL (nesj8697_digilab) belum dikonfigurasi.',
+          code: 'MYSQL_NOT_CONFIGURED',
+        },
+      };
+    }
+
+    const syncPayload = {
+      agendaId,
+      tahunPelajaran: normalizeTa(body?.tahunPelajaran),
+      semester: normalizeSemester(body?.semester),
+      kelas: String(body?.kelas || '').trim(),
+      tanggal: String(body?.tanggal || '').trim(),
+      materi: String(body?.materi || '').trim(),
+      tpId: String(body?.tpId || '').trim(),
+      tpKode: String(body?.tpKode || '').trim(),
+      overwriteMode:
+        body?.overwriteMode === 'latest' || body?.overwriteMode === 'fill_empty'
+          ? body.overwriteMode
+          : 'highest',
+      entries: validEntries,
+      isAdmin,
+    };
+
+    if (isPhpBridgeConfigured()) {
+      try {
+        return await callPhpBridge('administrasi_sync_asesmen_harian_score', syncPayload);
+      } catch (err) {
+        return {
+          status: 502,
+          payload: { error: err?.message || 'Gagal menghubungi PHP Bridge.' },
+        };
+      }
+    }
+
+    try {
+      const activePool = await ensureAdministrasiSchema();
+      return await syncAsesmenHarianScoreInMysql(activePool, syncPayload);
     } catch (err) {
       const mapped = formatDbError(err);
       return {

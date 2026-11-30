@@ -28,14 +28,24 @@ import {
 } from 'firebase/firestore';
 import { SoalQuestion, SoalSet } from '../types';
 import {
+  AgendaHarianItem,
   buildScopedAssessmentDocId,
   DEFAULT_SEMESTER,
   DEFAULT_TAHUN_PELAJARAN,
   SemesterType,
   TujuanPembelajaranItem,
 } from '../administrasiTypes';
-import { syncSumatifScoreToMysql } from '../administrasiApi';
-import { resolveSumatifTargetForTp, SoalSetTpLink, SumatifTargetKind } from '../soalExportUtils';
+import {
+  syncAsesmenHarianScoreToMysql,
+  syncSumatifScoreToMysql,
+} from '../administrasiApi';
+import {
+  AsesmenHarianSoalLink,
+  doesSoalSetMatchStudentClass,
+  resolveSumatifTargetForTp,
+  SoalSetTpLink,
+  SumatifTargetKind,
+} from '../soalExportUtils';
 
 interface StudentSoalRunnerProps {
   soalSet: SoalSet;
@@ -46,6 +56,8 @@ interface StudentSoalRunnerProps {
   activeSemester?: SemesterType;
   soalSetTpLink?: SoalSetTpLink;
   tpList?: TujuanPembelajaranItem[];
+  asesmenHarianSoalLinks?: Record<string, AsesmenHarianSoalLink>;
+  agendaList?: AgendaHarianItem[];
   administrasiConnected?: boolean;
   onSumatifSynced?: () => void;
   onExit: () => void;
@@ -55,6 +67,19 @@ interface StudentSoalRunnerProps {
 }
 
 const OPTION_LABELS = ['A', 'B', 'C', 'D'] as const;
+
+const getFullscreenElement = () =>
+  document.fullscreenElement || (document as any).webkitFullscreenElement || null;
+
+const requestBrowserFullscreen = async () => {
+  const el = document.documentElement as any;
+  if (el?.requestFullscreen) {
+    return el.requestFullscreen();
+  }
+  if (el?.webkitRequestFullscreen) {
+    return el.webkitRequestFullscreen();
+  }
+};
 
 const formatClock = (seconds: number) => {
   const s = Math.max(0, Math.floor(seconds));
@@ -72,7 +97,9 @@ export default function StudentSoalRunner({
   activeSemester = DEFAULT_SEMESTER,
   soalSetTpLink,
   tpList,
-  administrasiConnected = false,
+  asesmenHarianSoalLinks,
+  agendaList,
+  administrasiConnected: _administrasiConnected = false,
   onSumatifSynced,
   onExit,
   onFirestoreError,
@@ -105,10 +132,15 @@ export default function StudentSoalRunner({
     durationSeconds: number;
     syncedTpKode?: string;
     syncedKind?: SumatifTargetKind;
+    syncedAsesmenMateriList?: string[];
   } | null>(null);
 
   const [startTime] = useState<number>(() => Date.now());
-  const [isFullscreenActive, setIsFullscreenActive] = useState<boolean>(() => !!document.fullscreenElement);
+  const [isFullscreenActive, setIsFullscreenActive] = useState<boolean>(() => !!getFullscreenElement());
+  const [isEnteringFullscreen, setIsEnteringFullscreen] = useState<boolean>(
+    () => !isAdminPreview && Boolean(soalSet.isFullScreen) && !getFullscreenElement()
+  );
+  const hasEnteredFullscreenRef = useRef<boolean>(!!getFullscreenElement());
   const [localCheatingAttempts, setLocalCheatingAttempts] = useState(0);
   const [localCheatingDetails, setLocalCheatingDetails] = useState<string[]>([]);
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
@@ -180,7 +212,39 @@ export default function StudentSoalRunner({
     return () => clearInterval(interval);
   }, [isAdminPreview, currentStudent, isCompleted, sessionCourseId, soalSet.title, liveScore]);
 
-  // 2. Fullscreen & tab-blur anti-cheating listener (matches Kelola Materi monitoring!)
+  // 2. Immediate fullscreen entry + anti-cheating listener (matches Kelola Materi monitoring!)
+  useEffect(() => {
+    if (isAdminPreview || !soalSet.isFullScreen || isCompleted) {
+      setIsEnteringFullscreen(false);
+      return;
+    }
+    if (getFullscreenElement()) {
+      hasEnteredFullscreenRef.current = true;
+      setIsFullscreenActive(true);
+      setIsEnteringFullscreen(false);
+      return;
+    }
+    let cancelled = false;
+    requestBrowserFullscreen()
+      .then(() => {
+        if (!cancelled && getFullscreenElement()) {
+          hasEnteredFullscreenRef.current = true;
+          setIsFullscreenActive(true);
+          setIsEnteringFullscreen(false);
+        }
+      })
+      .catch(() => {});
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        setIsEnteringFullscreen(false);
+      }
+    }, 450);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isAdminPreview, soalSet.isFullScreen, isCompleted]);
+
   useEffect(() => {
     if (isAdminPreview || !currentStudent || !soalSet.isFullScreen || isCompleted) return;
     let active = true;
@@ -217,24 +281,31 @@ export default function StudentSoalRunner({
     };
 
     const handleFullscreenChange = () => {
-      const isFull = !!document.fullscreenElement;
+      const isFull = !!getFullscreenElement();
+      const wasFull = hasEnteredFullscreenRef.current;
+      if (isFull) {
+        hasEnteredFullscreenRef.current = true;
+        setIsEnteringFullscreen(false);
+      }
       setIsFullscreenActive(isFull);
-      if (!isFull && !hasSubmittedRef.current) {
+      if (wasFull && !isFull && !hasSubmittedRef.current) {
         logCheating('Keluar dari layar penuh');
       }
     };
 
     const handleBlur = () => {
-      if (!hasSubmittedRef.current) {
+      if (hasEnteredFullscreenRef.current && !hasSubmittedRef.current) {
         logCheating('Membuka tab/jendela lain');
       }
     };
 
     document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange as EventListener);
     window.addEventListener('blur', handleBlur);
     return () => {
       active = false;
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange as EventListener);
       window.removeEventListener('blur', handleBlur);
     };
   }, [isAdminPreview, currentStudent, soalSet.isFullScreen, soalSet.title, sessionCourseId, isCompleted]);
@@ -256,12 +327,14 @@ export default function StudentSoalRunner({
     const wrongCount = orderedQuestions.length - correctCount;
     const durationSeconds = Math.max(1, Math.floor((Date.now() - startTime) / 1000));
 
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
+    if (getFullscreenElement()) {
+      (document.exitFullscreen?.() || (document as any).webkitExitFullscreen?.())?.catch?.(() => {});
     }
 
     let syncedTpKode: string | undefined;
     let syncedKind: SumatifTargetKind | undefined;
+    const syncedAsesmenMateriList: string[] = [];
+    let anyMysqlSynced = false;
 
     if (!isAdminPreview && currentStudent) {
       try {
@@ -307,8 +380,9 @@ export default function StudentSoalRunner({
       const isSumatifSet =
         soalSetTpLink?.soalType === 'sumatif' || soalSet.soalType === 'sumatif';
       const linkedTpId = (soalSetTpLink?.tpId || '').trim();
-      const studentKelas = String(currentStudent.kelas || '').trim();
-      if (isSumatifSet && linkedTpId && studentKelas && administrasiConnected) {
+      const studentKelas = String(currentStudent.student_management?.kelas || currentStudent.kelas || '').trim();
+
+      if (isSumatifSet && linkedTpId && studentKelas) {
         const matchedTp =
           tpList?.find((t) => t.id === linkedTpId) ||
           ({
@@ -319,25 +393,92 @@ export default function StudentSoalRunner({
           } as const);
         const target = resolveSumatifTargetForTp(matchedTp, soalSetTpLink?.sumatifTargetKind);
         if (target.resolvedKind) {
-          try {
-            const syncRes = await syncSumatifScoreToMysql({
-              tahunPelajaran: activeTahunPelajaran,
-              semester: activeSemester,
-              kelas: studentKelas,
-              tpId: linkedTpId,
-              tpKode: target.tpKode || soalSetTpLink?.tpKode || '',
-              targetKind: target.resolvedKind,
-              soalSetTitle: soalSet.title,
-              overwriteMode: 'highest',
-              entries: [{ studentId: currentStudent.id, score }],
-            });
-            syncedTpKode = target.tpKode || soalSetTpLink?.tpKode || '';
-            syncedKind = syncRes?.targetKind || target.resolvedKind;
-            onSumatifSynced?.();
-          } catch (syncErr) {
-            console.warn('Auto-sync nilai sumatif TP gagal (dapat disinkronkan admin):', syncErr);
+          const sumatifPayload = {
+            tahunPelajaran: activeTahunPelajaran,
+            semester: activeSemester,
+            kelas: studentKelas,
+            tpId: linkedTpId,
+            tpKode: target.tpKode || soalSetTpLink?.tpKode || '',
+            targetKind: target.resolvedKind,
+            soalSetTitle: soalSet.title,
+            overwriteMode: 'highest' as const,
+            entries: [
+              {
+                studentId: currentStudent.id,
+                studentNis: currentStudent.nis || '',
+                score,
+              },
+            ],
+          };
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const syncRes = await syncSumatifScoreToMysql(sumatifPayload);
+              syncedTpKode = target.tpKode || soalSetTpLink?.tpKode || '';
+              syncedKind = syncRes?.targetKind || target.resolvedKind;
+              anyMysqlSynced = true;
+              break;
+            } catch (syncErr) {
+              if (attempt === 0) {
+                await new Promise((r) => setTimeout(r, 700));
+              } else {
+                console.warn('Auto-sync nilai sumatif TP gagal (akan disinkronkan otomatis di panel admin):', syncErr);
+              }
+            }
           }
         }
+      }
+
+      const matchingAhLinks = Object.values(asesmenHarianSoalLinks || {}).filter((link) => {
+        if (!link?.isActive || link.setId !== soalSet.id) return false;
+        const linkTa = link.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN;
+        const linkSem = link.semester || DEFAULT_SEMESTER;
+        if (linkTa !== activeTahunPelajaran || linkSem !== activeSemester) return false;
+        if (!link.kelas) return true;
+        return doesSoalSetMatchStudentClass(link.kelas, studentKelas);
+      });
+
+      for (const link of matchingAhLinks) {
+        const matchedAgenda = agendaList?.find((ag) => ag.id === link.agendaId);
+        const targetKelas = String(matchedAgenda?.kelas || link.kelas || studentKelas).trim();
+        if (!targetKelas) continue;
+        const ahPayload = {
+          tahunPelajaran: activeTahunPelajaran,
+          semester: activeSemester,
+          kelas: targetKelas,
+          agendaId: link.agendaId,
+          tanggal: matchedAgenda?.tanggal || '',
+          materi: matchedAgenda?.materi || '',
+          tpId: matchedAgenda?.tpId || '',
+          tpKode: matchedAgenda?.tpKode || '',
+          overwriteMode: 'highest' as const,
+          entries: [
+            {
+              studentId: currentStudent.id,
+              studentNis: currentStudent.nis || '',
+              score,
+            },
+          ],
+        };
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const ahRes = await syncAsesmenHarianScoreToMysql(ahPayload);
+            if (ahRes?.updatedCount > 0) {
+              syncedAsesmenMateriList.push(matchedAgenda?.materi || link.setTitle || soalSet.title);
+            }
+            anyMysqlSynced = true;
+            break;
+          } catch (ahErr) {
+            if (attempt === 0) {
+              await new Promise((r) => setTimeout(r, 700));
+            } else {
+              console.warn('Auto-sync nilai Asesmen Harian gagal (akan disinkronkan otomatis di panel admin):', ahErr);
+            }
+          }
+        }
+      }
+
+      if (anyMysqlSynced) {
+        onSumatifSynced?.();
       }
     }
 
@@ -348,6 +489,7 @@ export default function StudentSoalRunner({
       durationSeconds,
       syncedTpKode,
       syncedKind,
+      syncedAsesmenMateriList,
     });
     setIsCompleted(true);
     setIsSubmitting(false);
@@ -472,6 +614,12 @@ export default function StudentSoalRunner({
               </div>
             )}
 
+            {finalResult.syncedAsesmenMateriList && finalResult.syncedAsesmenMateriList.length > 0 && (
+              <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-xl px-4 py-2.5 text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                Nilai otomatis tercatat ke Asesmen Harian ({finalResult.syncedAsesmenMateriList.join(', ')}).
+              </div>
+            )}
+
             <button
               onClick={onExit}
               className="w-full py-3.5 bg-brand hover:bg-brand-hover text-white rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
@@ -492,7 +640,7 @@ export default function StudentSoalRunner({
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors">
       {/* Fullscreen Anti-Cheating Guard Overlay */}
-      {!isAdminPreview && soalSet.isFullScreen && !isFullscreenActive && !isCompleted && (
+      {!isAdminPreview && soalSet.isFullScreen && !isFullscreenActive && !isEnteringFullscreen && !isCompleted && (
         <div className="fixed inset-0 bg-slate-900 z-[999] flex flex-col items-center justify-center p-6 text-center">
           <div className="w-20 h-20 bg-white/10 rounded-2xl flex items-center justify-center mb-6 border border-white/15">
             <Maximize size={40} className="text-white" />
@@ -505,7 +653,7 @@ export default function StudentSoalRunner({
             <strong>Peringatan!</strong> Keluar dari layar penuh atau membuka tab lain saat ujian berlangsung akan langsung tercatat di sistem pemantauan guru.
           </p>
           <button
-            onClick={() => document.documentElement.requestFullscreen().catch(console.error)}
+            onClick={() => requestBrowserFullscreen().catch(console.error)}
             className="px-7 py-3.5 bg-brand hover:bg-brand-hover text-white rounded-xl font-bold shadow-lg transition-colors cursor-pointer"
           >
             Masuk Layar Penuh Sekarang

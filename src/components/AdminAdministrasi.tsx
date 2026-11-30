@@ -6314,23 +6314,12 @@ export default function AdminAdministrasi({
                                       >
                                         Aktif: {linkedSoalObj?.title || linkedSoal.setTitle}
                                       </span>
+                                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                                        {matchedPreview > 0
+                                          ? `Otomatis · ${matchedPreview} nilai masuk`
+                                          : 'Otomatis saat siswa selesai'}
+                                      </span>
                                       <div className="flex flex-wrap items-center justify-center gap-1">
-                                        {matchedPreview > 0 && linkedSoalObj && (
-                                          <button
-                                            type="button"
-                                            disabled={isActivatingAsesmenSoal}
-                                            onClick={() =>
-                                              handleActivateAndFillAsesmenSoal(ag, linkedSoalObj, {
-                                                fillScores: true,
-                                              })
-                                            }
-                                            className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold inline-flex items-center gap-1 shadow-2xs cursor-pointer disabled:opacity-50"
-                                            title="Tarik nilai terbaru dari siswa yang sudah mengerjakan soal"
-                                          >
-                                            <RefreshCw size={10} />
-                                            Isi Nilai ({matchedPreview})
-                                          </button>
-                                        )}
                                         <button
                                           type="button"
                                           onClick={() => {
@@ -8141,7 +8130,7 @@ export default function AdminAdministrasi({
                           >
                             <CheckCircle2 size={14} />
                             {matchedCount > 0
-                              ? `Aktifkan & Isi ${matchedCount} Nilai`
+                              ? `Aktifkan Soal (${matchedCount} Nilai Otomatis)`
                               : 'Aktifkan Soal'}
                           </button>
                         </div>

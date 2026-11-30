@@ -128,11 +128,34 @@ import {
   EMPTY_ADMINISTRASI_BUNDLE,
   fetchAdministrasiAll,
   fetchAdministrasiHealth,
+  syncAsesmenHarianScoreToMysql,
+  syncSumatifScoreToMysql,
 } from './administrasiApi';
 import { resolveCourseImageUrl, getPublicFallbackImageUrl } from './courseImageMap';
 import { APP_BACKGROUNDS, getBackgroundPreset } from './backgrounds';
 import { dedupeHighestGameScores, formatScoreTimestamp, getGameScoreStageKey, getScoreTimestampMs, isSoalAssessment, naturalCompareKelas } from './scoreUtils';
-import { AsesmenHarianSoalLink, doesSoalSetMatchStudentClass, SoalSetTpLink } from './soalExportUtils';
+import {
+  AsesmenHarianSoalLink,
+  doesSoalSetMatchStudentClass,
+  resolveSumatifTargetForTp,
+  SoalSetTpLink,
+} from './soalExportUtils';
+
+const getFullscreenElement = () =>
+  document.fullscreenElement || (document as any).webkitFullscreenElement || null;
+
+const triggerFullscreenGesture = () => {
+  try {
+    const el = document.documentElement as any;
+    if (el?.requestFullscreen) {
+      el.requestFullscreen().catch(() => {});
+    } else if (el?.webkitRequestFullscreen) {
+      el.webkitRequestFullscreen();
+    }
+  } catch {
+    // Ignore browser fullscreen gesture errors
+  }
+};
 
 import kombatHeadScorpioUrl from './assets/images/kombat_avatar_scorpio.jpg';
 import kombatHeadKamenUrl from './assets/images/kombat_avatar_kamen.jpg';
@@ -872,7 +895,7 @@ export default function App() {
     fetchStudentsFromMysql();
     fetch('/api/soal/auth/status')
       .then((res) => res.json())
-      .then((data) => {
+      .then(async (data) => {
         if (!data) return;
         setStudentsAuthMeta({
           hasEnvPasscode: Boolean(data.hasEnvPasscode),
@@ -880,6 +903,20 @@ export default function App() {
         });
         if (data.token && !soalAdminToken) {
           setSoalAdminToken(String(data.token));
+        } else if (data.hasEnvPasscode && !soalAdminToken) {
+          try {
+            const loginResp = await fetch('/api/soal/auth/login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ passcode: 'auto' }),
+            });
+            const loginData = await loginResp.json().catch(() => ({}));
+            if (loginResp.ok && loginData?.token) {
+              setSoalAdminToken(String(loginData.token));
+            }
+          } catch {
+            // Ignore auto-login network error
+          }
         }
       })
       .catch(() => {});
@@ -1051,6 +1088,279 @@ export default function App() {
       soalType: soalSetTpLinks[s.id]?.soalType || s.soalType || 'biasa',
     }));
   }, [soalSets, soalSetTpLinks]);
+
+  const isAutoSyncingScoresRef = useRef(false);
+  const autoSyncedSumatifSigRef = useRef<Map<string, string>>(new Map());
+  const autoSyncedAhSigRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    if (!isAdmin || !administrasiDbStatus.connected || !soalAdminToken) return;
+    if (isAutoSyncingScoresRef.current) return;
+
+    const studentById = new Map<string, any>();
+    const studentByNis = new Map<string, any>();
+    scopedStudents.forEach((s) => {
+      if (s.id) studentById.set(String(s.id), s);
+      const nis = String(s.nis || '').trim();
+      if (nis) studentByNis.set(nis, s);
+    });
+
+    const pendingSumatifCalls: Array<Parameters<typeof syncSumatifScoreToMysql>[0]> = [];
+    const pendingAhCalls: Array<Parameters<typeof syncAsesmenHarianScoreToMysql>[0]> = [];
+
+    // 1. Background auto-sync Soal Sumatif -> Nilai Sumatif / Praktikum TP
+    for (const set of enrichedSoalSets) {
+      if (set.soalType !== 'sumatif') continue;
+      const link = soalSetTpLinks[set.id];
+      const tpId = String(link?.tpId || '').trim();
+      if (!tpId) continue;
+
+      const tp =
+        mysqlAdministrasiData.tp.find((t) => t.id === tpId) ||
+        (link?.tpKode
+          ? mysqlAdministrasiData.tp.find(
+              (t) =>
+                t.kodeTp.trim().toUpperCase() === link.tpKode!.trim().toUpperCase() &&
+                t.tahunPelajaran === activeTahunPelajaran
+            )
+          : undefined);
+      if (!tp) continue;
+
+      const target = resolveSumatifTargetForTp(tp, link?.sumatifTargetKind);
+      if (target.requiresChoice || !target.resolvedKind) continue;
+
+      const setCourseId = `soal_${set.id}`;
+      const byKelas = new Map<string, Map<string, { score: number; nis: string }>>();
+      scopedAssessments.forEach((a) => {
+        if (a.courseId !== setCourseId) return;
+        const stu =
+          (a.studentId && studentById.get(String(a.studentId))) ||
+          (a.studentNis && studentByNis.get(String(a.studentNis).trim())) ||
+          null;
+        const canonicalSid = String(stu?.id || a.studentId || '').trim();
+        const canonicalKelas = String(stu?.kelas || a.studentKelas || '').trim();
+        if (!canonicalSid || !canonicalKelas) return;
+        const scoreNum = Math.round(Math.max(0, Math.min(100, Number(a.score) || 0)));
+        if (!byKelas.has(canonicalKelas)) byKelas.set(canonicalKelas, new Map());
+        const clsMap = byKelas.get(canonicalKelas)!;
+        const prev = clsMap.get(canonicalSid);
+        if (!prev || scoreNum > prev.score) {
+          clsMap.set(canonicalSid, {
+            score: scoreNum,
+            nis: String(stu?.nis || a.studentNis || '').trim(),
+          });
+        }
+      });
+
+      for (const [kelas, clsMap] of byKelas.entries()) {
+        const existingRow = mysqlAdministrasiData.sumatif.find((item) => {
+          if (item.tahunPelajaran !== activeTahunPelajaran || item.semester !== activeSemester) return false;
+          if ((item.kelas || '').trim().toLowerCase() !== kelas.toLowerCase()) return false;
+          const tpMatches =
+            (item.tpId && item.tpId === tp.id) ||
+            (tp.kodeTp && item.tpKode && item.tpKode.trim().toUpperCase() === tp.kodeTp.trim().toUpperCase());
+          if (!tpMatches) return false;
+          const isPraktik = item.jenis === 'Praktik';
+          if (target.resolvedKind === 'praktikum') return isPraktik;
+          return (
+            !isPraktik &&
+            item.jenis !== 'Sumatif Tengah Semester' &&
+            item.jenis !== 'Sumatif Akhir Semester'
+          );
+        });
+
+        const existingScores = existingRow?.scores || {};
+        const pendingEntries: Array<{ studentId: string; studentNis?: string; score: number }> = [];
+        clsMap.forEach((val, sid) => {
+          const cur = existingScores[sid];
+          const hasCur = cur !== undefined && cur !== null && !Number.isNaN(Number(cur));
+          if (!hasCur || val.score > Number(cur)) {
+            pendingEntries.push({ studentId: sid, studentNis: val.nis, score: val.score });
+          }
+        });
+
+        if (pendingEntries.length === 0) continue;
+
+        const sigKey = `${activeTahunPelajaran}|${activeSemester}|${set.id}|${tp.id}|${target.resolvedKind}|${kelas}`;
+        const sigVal = pendingEntries
+          .map((e) => `${e.studentId}:${e.score}`)
+          .sort()
+          .join(',');
+        if (autoSyncedSumatifSigRef.current.get(sigKey) === sigVal) continue;
+        autoSyncedSumatifSigRef.current.set(sigKey, sigVal);
+
+        pendingSumatifCalls.push({
+          tahunPelajaran: activeTahunPelajaran,
+          semester: activeSemester,
+          kelas,
+          tpId: tp.id,
+          tpKode: tp.kodeTp,
+          targetKind: target.resolvedKind,
+          soalSetTitle: set.title,
+          overwriteMode: 'highest',
+          entries: pendingEntries,
+        });
+      }
+    }
+
+    // 2. Background auto-sync Asesmen Harian Soal Links -> Nilai Asesmen Harian
+    for (const link of Object.values(asesmenHarianSoalLinks)) {
+      if (!link?.isActive || !link.setId || !link.agendaId) continue;
+      const linkTa = link.tahunPelajaran || DEFAULT_TAHUN_PELAJARAN;
+      const linkSem = link.semester || DEFAULT_SEMESTER;
+      if (linkTa !== activeTahunPelajaran || linkSem !== activeSemester) continue;
+
+      const ag = mysqlAdministrasiData.agenda.find(
+        (a) =>
+          a.id === link.agendaId &&
+          a.tahunPelajaran === activeTahunPelajaran &&
+          a.semester === activeSemester
+      );
+      if (!ag) continue;
+
+      const targetKelas = String(ag.kelas || link.kelas || '').trim();
+      if (!targetKelas) continue;
+
+      const classStudents = scopedStudents.filter(
+        (s) => String(s.kelas || '').trim().toLowerCase() === targetKelas.toLowerCase()
+      );
+      if (classStudents.length === 0) continue;
+
+      const classById = new Set(classStudents.map((s) => s.id));
+      const isAttendanceExempt =
+        ag.attendanceMode === 'no_attendance' || ag.attendanceMode === 'all_present';
+
+      const isStudentAbsent = (sid: string): boolean => {
+        if (isAttendanceExempt) return false;
+        const exactRec = mysqlAdministrasiData.absensi.find((r) => r.agendaId === ag.id);
+        if (exactRec?.entries) {
+          const st = exactRec.entries[sid]?.status;
+          return st === 'S' || st === 'I' || st === 'A';
+        }
+        const sameDayRecs = mysqlAdministrasiData.absensi.filter(
+          (r) =>
+            String(r.kelas || '').trim().toLowerCase() === targetKelas.toLowerCase() &&
+            r.tanggal === ag.tanggal
+        );
+        return sameDayRecs.some((r) => {
+          const st = r.entries?.[sid]?.status;
+          return st === 'S' || st === 'I' || st === 'A';
+        });
+      };
+
+      const resolveClassStudentId = (entry: any): string | null => {
+        if (entry.studentId && classById.has(entry.studentId)) return entry.studentId;
+        if (entry.studentNis) {
+          const nisStr = String(entry.studentNis).trim();
+          const byNis = classStudents.find((s) => String(s.nis || '').trim() === nisStr);
+          if (byNis) return byNis.id;
+        }
+        if (entry.studentName) {
+          const nm = String(entry.studentName).trim().toLowerCase();
+          const byName = classStudents.find((s) => String(s.nama || '').trim().toLowerCase() === nm);
+          if (byName) return byName.id;
+        }
+        return null;
+      };
+
+      const courseKey = `soal_${link.setId}`;
+      const bestByStudent = new Map<string, { score: number; nis: string }>();
+      scopedAssessments.forEach((a) => {
+        if (a.courseId !== courseKey) return;
+        const sid = resolveClassStudentId(a);
+        if (!sid || isStudentAbsent(sid)) return;
+        const scoreNum = Math.round(Math.max(0, Math.min(100, Number(a.score) || 0)));
+        const stu = classStudents.find((s) => s.id === sid);
+        const prev = bestByStudent.get(sid);
+        if (!prev || scoreNum > prev.score) {
+          bestByStudent.set(sid, { score: scoreNum, nis: String(stu?.nis || '').trim() });
+        }
+      });
+
+      const existingAhRow = mysqlAdministrasiData.asesmenHarian.find(
+        (item) => item.agendaId === ag.id || item.id === ag.id
+      );
+      const existingScores = existingAhRow?.scores || {};
+      const pendingEntries: Array<{ studentId: string; studentNis?: string; score: number }> = [];
+      bestByStudent.forEach((val, sid) => {
+        const cur = existingScores[sid];
+        const hasCur = cur !== undefined && cur !== null && !Number.isNaN(Number(cur));
+        if (!hasCur || val.score > Number(cur)) {
+          pendingEntries.push({ studentId: sid, studentNis: val.nis, score: val.score });
+        }
+      });
+
+      if (pendingEntries.length === 0) continue;
+
+      const sigKey = `${activeTahunPelajaran}|${activeSemester}|${ag.id}|${link.setId}`;
+      const sigVal = pendingEntries
+        .map((e) => `${e.studentId}:${e.score}`)
+        .sort()
+        .join(',');
+      if (autoSyncedAhSigRef.current.get(sigKey) === sigVal) continue;
+      autoSyncedAhSigRef.current.set(sigKey, sigVal);
+
+      pendingAhCalls.push({
+        tahunPelajaran: activeTahunPelajaran,
+        semester: activeSemester,
+        kelas: targetKelas,
+        agendaId: ag.id,
+        tanggal: ag.tanggal,
+        materi: ag.materi,
+        tpId: ag.tpId || '',
+        tpKode: ag.tpKode || '',
+        overwriteMode: 'highest',
+        entries: pendingEntries,
+      });
+    }
+
+    if (pendingSumatifCalls.length === 0 && pendingAhCalls.length === 0) return;
+
+    isAutoSyncingScoresRef.current = true;
+    (async () => {
+      let didWrite = false;
+      try {
+        for (const payload of pendingSumatifCalls) {
+          try {
+            const res = await syncSumatifScoreToMysql(payload, soalAdminToken);
+            if ((res?.updatedCount || 0) > 0) didWrite = true;
+          } catch (err) {
+            console.warn('Background auto-sync Soal Sumatif gagal:', err);
+          }
+        }
+        for (const payload of pendingAhCalls) {
+          try {
+            const res = await syncAsesmenHarianScoreToMysql(payload, soalAdminToken);
+            if ((res?.updatedCount || 0) > 0) didWrite = true;
+          } catch (err) {
+            console.warn('Background auto-sync Asesmen Harian gagal:', err);
+          }
+        }
+        if (didWrite) {
+          await fetchAdministrasiFromMysql();
+        }
+      } finally {
+        isAutoSyncingScoresRef.current = false;
+      }
+    })();
+  }, [
+    isAdmin,
+    administrasiDbStatus.connected,
+    soalAdminToken,
+    enrichedSoalSets,
+    soalSetTpLinks,
+    asesmenHarianSoalLinks,
+    mysqlAdministrasiData.tp,
+    mysqlAdministrasiData.sumatif,
+    mysqlAdministrasiData.agenda,
+    mysqlAdministrasiData.absensi,
+    mysqlAdministrasiData.asesmenHarian,
+    scopedStudents,
+    scopedAssessments,
+    activeTahunPelajaran,
+    activeSemester,
+    fetchAdministrasiFromMysql,
+  ]);
 
   const scopedMateriAssessments = useMemo(
     () => scopedAssessments.filter(a => !isSoalAssessment(a)),
@@ -1491,7 +1801,9 @@ export default function App() {
     }
   }, [currentPage, viewMode, isAdmin, courseCompleted, quizState.selectedOption, quizTimeRemaining]);
 
-  const [isFullscreenActive, setIsFullscreenActive] = useState(() => !!document.fullscreenElement);
+  const [isFullscreenActive, setIsFullscreenActive] = useState(() => !!getFullscreenElement());
+  const [isEnteringCourseFullscreen, setIsEnteringCourseFullscreen] = useState(false);
+  const hasEnteredCourseFullscreenRef = useRef(!!getFullscreenElement());
   const [localCheatingAttempts, setLocalCheatingAttempts] = useState(0);
   const [localCheatingDetails, setLocalCheatingDetails] = useState<string[]>([]);
 
@@ -1507,6 +1819,31 @@ export default function App() {
       if (pingInterval) clearInterval(pingInterval);
     };
   }, [currentPage, activeCourse.id, currentStudent, isAdmin, currentScore]);
+
+  useEffect(() => {
+    const needsCourseFullscreen =
+      currentPage === 'course' &&
+      !isAdmin &&
+      Boolean(materialConfigs[activeCourse.id]?.isFullScreen) &&
+      !courseCompleted;
+    if (!needsCourseFullscreen) {
+      hasEnteredCourseFullscreenRef.current = !!getFullscreenElement();
+      setIsEnteringCourseFullscreen(false);
+      return;
+    }
+    if (getFullscreenElement()) {
+      hasEnteredCourseFullscreenRef.current = true;
+      setIsFullscreenActive(true);
+      setIsEnteringCourseFullscreen(false);
+      return;
+    }
+    setIsEnteringCourseFullscreen(true);
+    triggerFullscreenGesture();
+    const timer = window.setTimeout(() => {
+      setIsEnteringCourseFullscreen(false);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [currentPage, activeCourse.id, materialConfigs, isAdmin, courseCompleted]);
 
   useEffect(() => {
     let active = true;
@@ -1533,9 +1870,14 @@ export default function App() {
 
     const handleFullscreenChange = async () => {
       if (!active) return;
-      const isFull = !!document.fullscreenElement;
+      const isFull = !!getFullscreenElement();
+      const wasFull = hasEnteredCourseFullscreenRef.current;
+      if (isFull) {
+        hasEnteredCourseFullscreenRef.current = true;
+        setIsEnteringCourseFullscreen(false);
+      }
       setIsFullscreenActive(isFull);
-      if (!isFull && currentPage === 'course' && materialConfigs[activeCourse.id]?.isFullScreen && !isAdmin && currentStudent && !courseCompleted) {
+      if (wasFull && !isFull && currentPage === 'course' && materialConfigs[activeCourse.id]?.isFullScreen && !isAdmin && currentStudent && !courseCompleted) {
         await logCheating("Keluar dari layar penuh");
       }
     };
@@ -1543,17 +1885,19 @@ export default function App() {
     const handleBlur = async () => {
       if (!active) return;
       // If student switches tab or moves focus, log it as well
-      if (currentPage === 'course' && materialConfigs[activeCourse.id]?.isFullScreen && !isAdmin && currentStudent && !courseCompleted) {
+      if (hasEnteredCourseFullscreenRef.current && currentPage === 'course' && materialConfigs[activeCourse.id]?.isFullScreen && !isAdmin && currentStudent && !courseCompleted) {
         await logCheating("Membuka tab/jendela lain");
       }
     };
 
-    setIsFullscreenActive(!!document.fullscreenElement);
+    setIsFullscreenActive(!!getFullscreenElement());
     document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange as EventListener);
     window.addEventListener('blur', handleBlur);
     return () => {
       active = false;
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange as EventListener);
       window.removeEventListener('blur', handleBlur);
     };
   }, [currentPage, activeCourse.id, materialConfigs, isAdmin, currentStudent, courseCompleted]);
@@ -4684,6 +5028,9 @@ export default function App() {
               <button
                 disabled={isMaxAttemptsReached}
                 onClick={() => {
+                  if (materialConfigs[course.id]?.isFullScreen && !getFullscreenElement()) {
+                    triggerFullscreenGesture();
+                  }
                   setCurrentPage('course');
                   updateSessionStatus(course.id, 'working').catch(console.error);
                 }}
@@ -4837,7 +5184,12 @@ export default function App() {
                 Kembali
               </button>
               <button
-                onClick={() => setCurrentPage('soal')}
+                onClick={() => {
+                  if (selectedSoalSet.isFullScreen && !getFullscreenElement()) {
+                    triggerFullscreenGesture();
+                  }
+                  setCurrentPage('soal');
+                }}
                 className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2 text-xs md:text-sm whitespace-nowrap cursor-pointer transition-colors"
               >
                 <CheckCircle size={17} />
@@ -4881,6 +5233,8 @@ export default function App() {
           activeSemester={activeSemester}
           soalSetTpLink={soalSetTpLinks[selectedSoalSet.id]}
           tpList={administrasiDbStatus.connected ? mysqlAdministrasiData.tp : []}
+          asesmenHarianSoalLinks={asesmenHarianSoalLinks}
+          agendaList={administrasiDbStatus.connected ? mysqlAdministrasiData.agenda : []}
           administrasiConnected={administrasiDbStatus.connected}
           onSumatifSynced={() => {
             fetchAdministrasiFromMysql();
@@ -10427,7 +10781,7 @@ export default function App() {
   return (
     <div className="flex h-screen bg-slate-50 dark:bg-slate-950 font-sans text-slate-900 dark:text-slate-100 overflow-hidden">
       {forceFullscreenOverlay}
-      {!isAdmin && !isForceFullscreen && materialConfigs[activeCourse.id]?.isFullScreen && !isFullscreenActive && currentPage === 'course' && !showCompletionPopup && (
+      {!isAdmin && !isForceFullscreen && materialConfigs[activeCourse.id]?.isFullScreen && !isFullscreenActive && !isEnteringCourseFullscreen && currentPage === 'course' && !showCompletionPopup && (
         <div className="fixed inset-0 bg-slate-900 z-[999] flex flex-col items-center justify-center p-6 text-center">
           <div className="w-20 h-20 bg-white/10 border border-white/15 rounded-2xl flex items-center justify-center mb-6">
             <Maximize size={40} className="text-white" />
@@ -10438,7 +10792,7 @@ export default function App() {
             <strong>Peringatan!</strong> Jika kamu keluar dari mode layar penuh saat mengerjakan materi, aktivitas ini akan tercatat di sistem guru.
           </p>
           <button 
-            onClick={() => document.documentElement.requestFullscreen().catch(err => console.error(err))}
+            onClick={() => triggerFullscreenGesture()}
             className="px-7 py-3.5 bg-brand hover:bg-brand-hover text-white rounded-xl font-bold shadow-lg transition-colors cursor-pointer"
           >
             Masuk Layar Penuh Sekarang

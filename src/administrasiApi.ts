@@ -223,7 +223,7 @@ export interface SyncSumatifScoreParams {
   targetKind?: 'sumatif' | 'praktikum';
   soalSetTitle?: string;
   overwriteMode?: 'highest' | 'latest' | 'fill_empty';
-  entries: Array<{ studentId: string; score: number }>;
+  entries: Array<{ studentId: string; studentNis?: string; score: number }>;
 }
 
 export async function syncSumatifScoreToMysql(
@@ -238,6 +238,40 @@ export async function syncSumatifScoreToMysql(
 }> {
   return administrasiApiFetch(
     '/api/administrasi/sync-sumatif-score',
+    {
+      method: 'POST',
+      body: JSON.stringify(params),
+    },
+    token || undefined
+  );
+}
+
+export interface SyncAsesmenHarianScoreParams {
+  tahunPelajaran: string;
+  semester: string;
+  kelas: string;
+  agendaId: string;
+  tanggal?: string;
+  materi?: string;
+  tpId?: string;
+  tpKode?: string;
+  overwriteMode?: 'highest' | 'latest' | 'fill_empty';
+  entries: Array<{ studentId: string; studentNis?: string; score: number }>;
+}
+
+export async function syncAsesmenHarianScoreToMysql(
+  params: SyncAsesmenHarianScoreParams,
+  token?: string | null
+): Promise<{
+  ok: boolean;
+  id: string;
+  agendaId: string;
+  updatedCount: number;
+  skippedAbsentCount?: number;
+  item: NilaiAsesmenHarianItem;
+}> {
+  return administrasiApiFetch(
+    '/api/administrasi/sync-asesmen-harian-score',
     {
       method: 'POST',
       body: JSON.stringify(params),

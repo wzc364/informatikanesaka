@@ -2598,37 +2598,23 @@ export default function AdminSoal({
 
                             {cardTp && (
                               <div className="flex items-center justify-between gap-2 pt-0.5">
-                                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                                  {cardAssessmentsCount > 0
-                                    ? `${cardAssessmentsCount} pengerjaan selesai${
-                                        cardSyncedCount > 0 && cardTarget?.hasBoth
-                                          ? ` • ${cardSyncedCount} tercatat`
-                                          : ''
-                                      }`
+                                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                                  {syncingSumatifSetId === set.id && (
+                                    <Loader2 size={11} className="animate-spin text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                  )}
+                                  {syncingSumatifSetId === set.id
+                                    ? 'Menyinkronkan nilai otomatis...'
+                                    : cardTarget?.requiresChoice
+                                    ? `${cardAssessmentsCount} selesai · pilih Sumatif/Praktikum di atas`
+                                    : cardAssessmentsCount > 0
+                                    ? `${cardAssessmentsCount} pengerjaan selesai · Otomatis terkirim`
                                     : 'Nilai otomatis dikirim saat siswa selesai'}
                                 </span>
-                                <button
-                                  type="button"
-                                  onClick={() => syncSoalSetScoresToSumatif(set)}
-                                  disabled={syncingSumatifSetId === set.id || !administrasiConnected}
-                                  title={
-                                    !administrasiConnected
-                                      ? 'MySQL Administrasi belum terhubung'
-                                      : 'Kirim nilai siswa yang sudah selesai ke Input Nilai Sumatif/Praktikum'
-                                  }
-                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center gap-1 transition-all disabled:opacity-45 cursor-pointer shrink-0"
-                                >
-                                  {syncingSumatifSetId === set.id ? (
-                                    <Loader2 size={11} className="animate-spin" />
-                                  ) : (
-                                    <RefreshCw size={11} />
-                                  )}
-                                  <span>
-                                    {cardAssessmentsCount > 0
-                                      ? `Kirim Nilai (${cardAssessmentsCount})`
-                                      : 'Sync ke Nilai'}
+                                {cardSyncedCount > 0 && cardTarget?.hasBoth && (
+                                  <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 shrink-0">
+                                    {cardSyncedCount} tercatat
                                   </span>
-                                </button>
+                                )}
                               </div>
                             )}
                           </div>
@@ -2852,24 +2838,22 @@ export default function AdminSoal({
 
                   {/* Card-level quick actions */}
                   <div className="flex items-center gap-2 flex-wrap">
-                    {selectedType === 'sumatif' && selectedTp && (
-                      <button
-                        onClick={() => syncSoalSetScoresToSumatif(selectedSet)}
-                        disabled={syncingSumatifSetId === selectedSet.id || !administrasiConnected}
-                        className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black transition-all flex items-center gap-1.5 shadow-xs disabled:opacity-45 cursor-pointer"
-                        title="Kirim nilai siswa ke Input Nilai Sumatif/Praktikum TP"
+                    {selectedType === 'sumatif' && selectedTp && selectedTarget?.resolvedKind && (
+                      <span
+                        className="px-3 py-2 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+                        title="Nilai siswa yang selesai mengerjakan otomatis dikirim ke Input Nilai Sumatif/Praktikum TP"
                       >
                         {syncingSumatifSetId === selectedSet.id ? (
                           <Loader2 size={14} className="animate-spin" />
                         ) : (
-                          <RefreshCw size={14} />
+                          <CheckCircle size={14} />
                         )}
                         <span>
-                          {selectedAssessmentsCount > 0
-                            ? `Kirim Nilai (${selectedAssessmentsCount})`
-                            : 'Sync ke Nilai'}
+                          {syncingSumatifSetId === selectedSet.id
+                            ? 'Menyinkronkan...'
+                            : `Otomatis ke ${selectedTarget.resolvedKind === 'praktikum' ? 'Praktikum TP' : 'Sumatif TP'} (${selectedAssessmentsCount} selesai)`}
                         </span>
-                      </button>
+                      </span>
                     )}
                     <button
                       onClick={() => toggleSetActive(selectedSet)}
