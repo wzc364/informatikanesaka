@@ -829,6 +829,7 @@ function mapSetRow(array $row): array {
         'titleTimerSeconds' => (int)($row['title_timer_seconds'] ?? 900),
         'defaultQuestionTimerSeconds' => (int)($row['default_question_timer_seconds'] ?? 30),
         'shuffleQuestions' => ((int)($row['shuffle_questions'] ?? 0)) === 1,
+        'shuffleOptions' => ((int)($row['shuffle_options'] ?? 0)) === 1,
         'maxAttempts' => array_key_exists('max_attempts', $row) && $row['max_attempts'] !== null ? max(0, (int)$row['max_attempts']) : 1,
         'createdAt' => (string)($row['created_at'] ?? ''),
         'updatedAt' => (string)($row['updated_at'] ?? ''),

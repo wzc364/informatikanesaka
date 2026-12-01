@@ -447,6 +447,7 @@ export default function AdminSoal({
       silent?: boolean;
       sumatifTargetKind?: SumatifTargetKind | null;
       maxAttempts?: number;
+      shuffleOptions?: boolean;
     }
   ): Promise<SoalSetTpLink | null> => {
     if (!setId) return null;
@@ -465,7 +466,12 @@ export default function AdminSoal({
         ? Math.max(0, Math.min(99, Number(existing.maxAttempts) || 0))
         : 1;
 
-    if (!matchedTp && soalType === 'biasa' && !existing && resolvedMaxAttempts === 1) {
+    const resolvedShuffleOptions =
+      options?.shuffleOptions !== undefined
+        ? Boolean(options.shuffleOptions)
+        : Boolean(existing?.shuffleOptions);
+
+    if (!matchedTp && soalType === 'biasa' && !existing && resolvedMaxAttempts === 1 && !resolvedShuffleOptions) {
       return null;
     }
 
@@ -487,7 +493,7 @@ export default function AdminSoal({
     }
 
     const nextLink: SoalSetTpLink | null =
-      matchedTp || soalType === 'sumatif' || resolvedMaxAttempts !== 1
+      matchedTp || soalType === 'sumatif' || resolvedMaxAttempts !== 1 || resolvedShuffleOptions
         ? {
             ...(matchedTp
               ? {
@@ -499,6 +505,7 @@ export default function AdminSoal({
               : {}),
             soalType,
             maxAttempts: resolvedMaxAttempts,
+            shuffleOptions: resolvedShuffleOptions,
             ...(resolvedTargetKind ? { sumatifTargetKind: resolvedTargetKind } : {}),
             updatedAt: new Date().toISOString(),
           }
@@ -777,6 +784,7 @@ export default function AdminSoal({
   const [cfgFullScreen, setCfgFullScreen] = useState(false);
   const [cfgScoreVisible, setCfgScoreVisible] = useState(true);
   const [cfgShuffle, setCfgShuffle] = useState(false);
+  const [cfgShuffleOptions, setCfgShuffleOptions] = useState(false);
   const [cfgIsActive, setCfgIsActive] = useState(true);
   const [isSavingCfg, setIsSavingCfg] = useState(false);
 
@@ -1281,6 +1289,7 @@ export default function AdminSoal({
     setCfgFullScreen(s.isFullScreen ?? false);
     setCfgScoreVisible(s.isScoreVisible ?? true);
     setCfgShuffle(s.shuffleQuestions ?? false);
+    setCfgShuffleOptions(s.shuffleOptions ?? false);
     setCfgIsActive(s.isActive ?? true);
   };
 
@@ -1313,6 +1322,7 @@ export default function AdminSoal({
           isFullScreen: cfgFullScreen,
           isScoreVisible: cfgScoreVisible,
           shuffleQuestions: cfgShuffle,
+          shuffleOptions: cfgShuffleOptions,
           isActive: cfgIsActive,
           maxAttempts: effectiveCfgMaxAttempts,
         }),
@@ -1321,6 +1331,7 @@ export default function AdminSoal({
         silent: true,
         sumatifTargetKind: cfgSoalType === 'sumatif' ? (cfgSumatifTargetKind || null) : null,
         maxAttempts: effectiveCfgMaxAttempts,
+        shuffleOptions: cfgShuffleOptions,
       });
       await onRefreshSoal?.();
       if (
@@ -3956,6 +3967,22 @@ export default function AdminSoal({
                     checked={cfgShuffle}
                     onChange={(e) => setCfgShuffle(e.target.checked)}
                     className="w-5 h-5 accent-indigo-600"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between p-3.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-2xl cursor-pointer">
+                  <div className="flex items-center gap-3">
+                    <ListOrdered size={18} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                    <div>
+                      <span className="text-sm font-black text-slate-900 dark:text-slate-100 block">Acak Opsi Jawaban</span>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">Pilihan opsi ganda (A, B, C, D) diacak untuk setiap siswa</span>
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={cfgShuffleOptions}
+                    onChange={(e) => setCfgShuffleOptions(e.target.checked)}
+                    className="w-5 h-5 accent-amber-600"
                   />
                 </label>
 

@@ -113,15 +113,32 @@ export default function StudentSoalRunner({
   const [orderedQuestions] = useState<SoalQuestion[]>(() => {
     const sorted = [...questions].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
+    const shuffledOpts = sorted.map(q => {
+      const opts = [...q.options];
+      const correctOpt = opts[q.correctAnswer];
+      if (soalSet.shuffleOptions && !isAdminPreview) {
+        for (let i = opts.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [opts[i], opts[j]] = [opts[j], opts[i]];
+        }
+      }
+      const newCorrectIndex = opts.findIndex(o => o === correctOpt);
+      return {
+        ...q,
+        options: opts as [SoalOption, SoalOption, SoalOption, SoalOption],
+        correctAnswer: (newCorrectIndex >= 0 ? newCorrectIndex : 0) as 0 | 1 | 2 | 3,
+      };
+    });
+
     if (soalSet.shuffleQuestions && !isAdminPreview) {
-      const copy = [...sorted];
+      const copy = [...shuffledOpts];
       for (let i = copy.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [copy[i], copy[j]] = [copy[j], copy[i]];
       }
       return copy;
     }
-    return sorted;
+    return shuffledOpts;
   });
 
   const [currentIndex, setCurrentIndex] = useState(0);

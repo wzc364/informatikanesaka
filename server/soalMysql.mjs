@@ -586,6 +586,7 @@ function mapSetRow(row) {
     titleTimerSeconds: Number(row.title_timer_seconds ?? 900),
     defaultQuestionTimerSeconds: Number(row.default_question_timer_seconds ?? 30),
     shuffleQuestions: Boolean(Number(row.shuffle_questions)),
+    shuffleOptions: Boolean(Number(row.shuffle_options)),
     maxAttempts:
       row.max_attempts !== undefined && row.max_attempts !== null
         ? Math.max(0, Number(row.max_attempts))

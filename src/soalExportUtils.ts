@@ -11,6 +11,7 @@ export interface SoalSetTpLink {
   soalType?: SoalSetType;
   sumatifTargetKind?: SumatifTargetKind;
   maxAttempts?: number;
+  shuffleOptions?: boolean;
   updatedAt?: string;
 }
 

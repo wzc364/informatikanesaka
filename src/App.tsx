@@ -1127,10 +1127,15 @@ export default function App() {
           : Number.isFinite(parsedMax)
           ? Math.max(0, Math.min(99, Math.floor(parsedMax)))
           : 1;
+      const resolvedShuffleOptions =
+        link?.shuffleOptions !== undefined
+          ? Boolean(link.shuffleOptions)
+          : Boolean(s.shuffleOptions);
       return {
         ...s,
         soalType: resolvedType,
         maxAttempts: resolvedMaxAttempts,
+        shuffleOptions: resolvedShuffleOptions,
       };
     });
   }, [soalSets, soalSetTpLinks]);
@@ -5469,6 +5474,23 @@ export default function App() {
                 </span>
               </div>
             </div>
+
+            {studentAssessment && (
+              <div className="p-4 bg-slate-50 dark:bg-slate-800/90 rounded-2xl border border-slate-200 dark:border-slate-700 flex items-center justify-between shadow-xs">
+                <div>
+                  <span className="text-xs font-bold text-slate-500 dark:text-slate-400 block uppercase tracking-wider">Skor Terakhir Anda</span>
+                  <span className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    {studentAssessment.score}
+                  </span>
+                </div>
+                <div className="text-right">
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 block">Status Pengerjaan</span>
+                  <span className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Selesai ({studentAttempts} Percobaan)
+                  </span>
+                </div>
+              </div>
+            )}
 
             {isAttemptLimitReached ? (
               <div className="bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 p-4 rounded-xl flex items-start gap-3">
