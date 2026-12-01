@@ -2863,8 +2863,22 @@ export default function App() {
     };
 
     syncOnlinePresence();
-    const intervalId = setInterval(syncOnlinePresence, 25000);
-    return () => clearInterval(intervalId);
+    const intervalId = setInterval(syncOnlinePresence, 20000);
+
+    const handleBeforeUnload = () => {
+      try {
+        deleteDoc(doc(db, 'online_users', currentStudent.id)).catch(() => {});
+      } catch {}
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handleBeforeUnload);
+
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handleBeforeUnload);
+      deleteDoc(doc(db, 'online_users', currentStudent.id)).catch(() => {});
+    };
   }, [
     isAdmin,
     currentStudent?.id,

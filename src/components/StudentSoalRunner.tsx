@@ -27,7 +27,7 @@ import {
   increment,
   arrayUnion,
 } from 'firebase/firestore';
-import { SoalQuestion, SoalSet } from '../types';
+import { SoalOption, SoalQuestion, SoalSet } from '../types';
 import {
   AgendaHarianItem,
   buildScopedAssessmentDocId,
@@ -136,9 +136,9 @@ export default function StudentSoalRunner({
         const j = Math.floor(Math.random() * (i + 1));
         [copy[i], copy[j]] = [copy[j], copy[i]];
       }
-      return copy;
+      return copy as SoalQuestion[];
     }
-    return shuffledOpts;
+    return shuffledOpts as SoalQuestion[];
   });
 
   const [currentIndex, setCurrentIndex] = useState(0);
